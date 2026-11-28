@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { CrmAuthError } from "@/lib/crm/auth";
 import { normalizePhone } from "@/lib/crm/phone-matching";
+import type { QuoteBuildShipping } from "@/lib/crm/quote-build-v1";
 
 /**
  * The CRM side of Quoter's front door.
@@ -8,6 +9,7 @@ import { normalizePhone } from "@/lib/crm/phone-matching";
  * A tapped legend value is checked with public.quote_validate_tapped_value.
  * The margin multiplier is asked only after every required legend field is complete.
  * Saving calls create_quote_v2_draft and does not send the quote.
+ * Optional quote-build-v1 shipping is stored on the read-back and written as one Shipping line.
  */
 
 /** The product-cost multipliers already offered on a CRM supplier draft. */
@@ -131,6 +133,13 @@ export type FrontDoorReadBackRecord = {
   summary: string;
   customerId: string | null;
   jobId: string | null;
+  shipping?: {
+    schema: "quote-build-v1";
+    amount: string;
+    manufacturer: string;
+    basis: "per_line";
+    lineCount: number;
+  };
 };
 
 export type QuoteV2DraftCreate = {
@@ -559,6 +568,7 @@ export async function saveQuoteFrontDoorDraft(
     spec?: QuoteFrontDoorSpec | null;
     customer: CustomerSelection;
     idempotencyKey?: string | null;
+    shipping?: QuoteBuildShipping | null;
   },
   actor: FrontDoorActor,
 ) {
@@ -614,6 +624,17 @@ export async function saveQuoteFrontDoorDraft(
     summary: readBack.summary,
     customerId: selected?.customerId ?? null,
     jobId: selected?.jobId ?? null,
+    ...(input.shipping
+      ? {
+          shipping: {
+            schema: input.shipping.schema,
+            amount: input.shipping.amount,
+            manufacturer: input.shipping.manufacturer,
+            basis: input.shipping.basis,
+            lineCount: input.shipping.lineCount,
+          },
+        }
+      : {}),
   };
   const created = await store.createQuoteV2Draft({
     idempotencyKey: frontDoorIdempotencyKey(input.idempotencyKey, actorId, { ...quotePatch, frontDoorReadBack: readBackRecord.summary }),

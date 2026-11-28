@@ -8,6 +8,13 @@ import {
   createSalesQuoteV2Draft,
   parseCreateSalesQuoteV2DraftBody,
 } from "@/lib/crm/sales-quote-v2-structure";
+import {
+  parseQuoteBuildV1,
+  quoteBuildShadeShippingError,
+  quoteBuildTotals,
+  writeQuoteBuildShipping,
+  type QuoteBuildDb,
+} from "@/lib/crm/quote-build-v1";
 import { ACCOUNT_IDS } from "@mts/lib/accounts";
 
 export const runtime = "nodejs";
@@ -43,11 +50,28 @@ export async function POST(request: NextRequest) {
     const rawBody = await request.json().catch(() => {
       throw new CrmAuthError(400, "A valid JSON request object is required.");
     });
+    const quoteBuild = parseQuoteBuildV1(rawBody);
+    const shadeShipping = quoteBuildShadeShippingError(quoteBuild);
+    if (shadeShipping) throw new CrmAuthError(400, shadeShipping);
+    if ("shipping" in rawBody || "lines" in rawBody || "schema" in rawBody) {
+      delete rawBody.shipping;
+      delete rawBody.lines;
+      delete rawBody.schema;
+    }
     const body = parseCreateSalesQuoteV2DraftBody(rawBody);
-    return NextResponse.json(
-      await createSalesQuoteV2Draft(supabase, user.id, body),
-      { status: 201 },
-    );
+    const created = await createSalesQuoteV2Draft(supabase, user.id, body);
+    if (!quoteBuild.shipping) {
+      return NextResponse.json(created, { status: 201 });
+    }
+    await writeQuoteBuildShipping(supabase as unknown as QuoteBuildDb, {
+      quoteId: created.quoteId,
+      actorId: user.id,
+      shipping: quoteBuild.shipping,
+    });
+    return NextResponse.json({
+      ...created,
+      quoteBuild: { schema: "quote-build-v1", ...quoteBuildTotals(quoteBuild, created.quoteId) },
+    }, { status: 201 });
   } catch (error) {
     return crmAuthErrorResponse(error);
   }

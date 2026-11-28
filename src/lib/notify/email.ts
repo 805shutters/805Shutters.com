@@ -16,7 +16,7 @@ export type EmailAttachment = {
 
 const DEFAULT_EMAIL_FROM = "805 Shutters <805@805shutters.com>";
 
-function resendFromAddress(): string {
+export function resendFromAddress(): string {
   return process.env.RESEND_FROM || process.env.BOOKING_EMAIL_FROM || DEFAULT_EMAIL_FROM;
 }
 
@@ -32,6 +32,8 @@ export async function sendEmail(input: {
   text: string;
   attachments?: EmailAttachment[];
   from?: string;
+  replyTo?: string;
+  headers?: Record<string, string>;
   idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<EmailResult> {
@@ -52,10 +54,12 @@ export async function sendEmail(input: {
       body: JSON.stringify({
         from: input.from || resendFromAddress(),
         to,
+        ...(input.replyTo ? { reply_to: input.replyTo } : {}),
         ...(input.cc?.length ? { cc: input.cc } : {}),
         subject: input.subject,
         html: input.html,
         text: input.text,
+        ...(input.headers && Object.keys(input.headers).length ? { headers: input.headers } : {}),
         ...(input.attachments?.length
           ? {
               attachments: input.attachments.map((attachment) => ({

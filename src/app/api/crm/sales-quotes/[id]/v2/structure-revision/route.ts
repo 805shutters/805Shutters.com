@@ -8,6 +8,7 @@ import {
   mutateSalesQuoteV2Structure,
   parseSalesQuoteV2StructureBody,
 } from "@/lib/crm/sales-quote-v2-structure";
+import { restoreQuoteBuildShipping, type QuoteBuildDb } from "@/lib/crm/quote-build-v1";
 
 export const runtime = "nodejs";
 
@@ -26,9 +27,15 @@ export async function POST(
     });
     const body = parseSalesQuoteV2StructureBody(rawBody);
     const { id } = await context.params;
-    return NextResponse.json(
-      await mutateSalesQuoteV2Structure(supabase, id, user.id, body, true),
-    );
+    const result = await mutateSalesQuoteV2Structure(supabase, id, user.id, body, true);
+    const restored = await restoreQuoteBuildShipping(supabase as unknown as QuoteBuildDb, {
+      quoteId: result.quoteId,
+      actorId: user.id,
+      revision: result.revision,
+    });
+    return NextResponse.json(restored
+      ? { ...result, revision: restored.revision, quoteV2Status: restored.quoteV2Status }
+      : result);
   } catch (error) {
     return crmAuthErrorResponse(error);
   }

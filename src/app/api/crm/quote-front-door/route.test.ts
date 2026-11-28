@@ -67,6 +67,19 @@ function database() {
         };
       }
       if (fn === "quote_validate_tapped_value") return { data: { ok: true, status: "ok", reason: null, choices: [] }, error: null };
+      if (fn === "set_sales_quote_line_price") {
+        return {
+          data: {
+            designId: args.p_request_id,
+            unitPrice: args.p_unit_price,
+            merchandiseUnitPrice: args.p_unit_price,
+            total: args.p_unit_price,
+            revision: Number(args.p_expected_revision) + 1,
+            quoteStatus: "blocked",
+          },
+          error: null,
+        };
+      }
       if (fn === "mutate_quote_v2_structure") {
         const operations = Array.isArray(args?.p_operations) ? args.p_operations as Array<{ lineItemId?: string; type?: string }> : [];
         const ids = [...new Set(operations.map((operation) => operation.lineItemId).filter((id): id is string => Boolean(id)))];
@@ -246,5 +259,54 @@ describe("quote front door routes", () => {
     expect(JSON.stringify(structure[1]?.args?.p_operations)).not.toContain("Ceiling");
     expect(db.calls.some((call) => call.type === "insert")).toBe(false);
     expect(db.calls.some((call) => call.table === "crm_quote_front_door_drafts" || call.table === "crm_quote_front_door_line_drafts")).toBe(false);
+  });
+
+  it("writes Onyx shutter shipping as its own draft line and refuses it on a shade quote", async () => {
+    const db = database();
+    mocks.auth.mockResolvedValue({
+      supabase: db.client,
+      email: "805shutters@gmail.com",
+      userId: "11111111-1111-4111-8111-111111111111",
+      kind: "staff",
+    });
+    const saved = await saveDraft(post("/api/crm/quote-front-door/draft", {
+      manufacturer: "Onyx",
+      category: "Shutters",
+      spec: { answers: { room_location: "Office" }, multiplier: "2.5" },
+      customer: { name: "New Person", confirmNewCustomer: true },
+      idempotencyKey: "front-door-onyx-shipping",
+      lines: [
+        { productType: "Shutters", manufacturer: "Onyx", merchandise: "400.00" },
+        { productType: "Shutters", manufacturer: "Onyx", merchandise: "250.00" },
+      ],
+      shipping: { amount: "20.00", manufacturer: "Onyx", basis: "per_line", lineCount: 2 },
+    }));
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      saved: true,
+      sent: false,
+      quote: { status: "draft", sent: false },
+      quoteBuild: { schema: "quote-build-v1", merchandise: "650.00", shutterShipping: "20.00", shadeShipping: "0.00", total: "670.00" },
+    });
+    const priced = db.calls.find((call) => call.fn === "set_sales_quote_line_price");
+    expect(priced?.args).toMatchObject({ p_unit_price: 20, p_variant: "A" });
+    const shippingLine = db.calls.find((call) => call.fn === "mutate_quote_v2_structure");
+    expect(JSON.stringify(shippingLine?.args?.p_operations)).toContain("\"productType\":\"Shipping\"");
+    const readBack = db.calls.find((call) => call.type === "update");
+    expect(readBack?.row).toMatchObject({
+      front_door_readback: { shipping: { schema: "quote-build-v1", amount: "20.00", manufacturer: "Onyx", basis: "per_line", lineCount: 2 } },
+    });
+
+    const shade = await saveDraft(post("/api/crm/quote-front-door/draft", {
+      manufacturer: "Norman",
+      category: "roller",
+      spec: { answers: { room_location: "Office" }, multiplier: "2.5" },
+      customer: { name: "New Person", confirmNewCustomer: true },
+      lines: [{ productType: "Roller Shades", manufacturer: "Norman", merchandise: "200.00" }],
+      shipping: { amount: "14.00", manufacturer: "Norman", basis: "per_line", lineCount: 1 },
+    }));
+    expect(shade.status).toBe(400);
+    expect(await shade.json()).toMatchObject({ message: expect.stringMatching(/\$25 installation and \$14 shipping/) });
+    expect(db.calls.filter((call) => call.fn === "create_quote_v2_draft")).toHaveLength(1);
   });
 });

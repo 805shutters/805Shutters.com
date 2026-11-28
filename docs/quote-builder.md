@@ -7,6 +7,23 @@ customer-facing signable quote with Twilio SMS confirmation.
 Ported and rebuilt from the legacy MTS CRM quote builder, with every known MTS bug
 structurally prevented (see "Design guarantees" below).
 
+## Quote Builder contract (`quote-build-v1`)
+
+The payload that creates a CRM quote draft may carry shutter shipping as its
+own row. The front door `POST /api/crm/quote-front-door/draft` and
+`POST /api/crm/sales-quotes/v2` both accept it and still call
+`create_quote_v2_draft`. The quote stays a draft. Nothing is sent.
+
+`shipping` is optional. A payload without it is unchanged. The amount is
+whatever the quoter computed (`20.00` for two Onyx lines at its own $10 per
+line, `25.00` for one Norman line at its own $25 per line). The CRM does not
+store those rates. It checks a non-negative cent amount up to $2000.00, requires
+`basis: "per_line"`, and writes one Shipping line included in the quote total.
+
+Shade quotes keep the automatic $25 installation and $14 shipping per shade
+unit. Sending a `quote-build-v1` shipping row for a shade quote is rejected
+so that charge is not added a second time.
+
 ## File map
 
 | Area | Path |

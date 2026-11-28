@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { isQuoteBuildShippingRpc } from "@/lib/crm/quote-build-v1";
 
 /**
  * Server-to-server identity for the Quoter bot.
@@ -48,6 +49,7 @@ const QUOTER_READ_TABLES = new Set([
   "crm_calendar_events",
   "quote_category_field_sequence",
   "quote_catalog_field_choice",
+  "sales_quotes",
 ]);
 
 const QUOTER_QUOTE_UPDATE_TABLE = "sales_quotes";
@@ -217,6 +219,7 @@ export function assertQuoterRpc(fn: string, args: Record<string, unknown> = {}, 
     }
     return;
   }
+  if (isQuoteBuildShippingRpc(fn, args, actorId)) return;
   if (!QUOTER_READ_RPC.has(fn)) {
     throw new QuoterServiceAuthError(403, "The Quoter cannot call that database function.");
   }

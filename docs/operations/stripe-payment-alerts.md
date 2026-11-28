@@ -2,7 +2,7 @@
 
 Each verified live CRM Stripe allocation transactionally creates one `crm_stripe_alerts` row, unique by account and PaymentIntent. Unpaid/test checkouts do not generate a receipt alert.
 
-The independent `/api/cron/stripe-payment-alerts/` worker runs every two minutes, authenticated by `CRON_SECRET`. Finance reconciliation and webhook ingestion remain unchanged; an already-recorded payment alert does not wait for that work.
+The `/api/cron/stripe-payment-alerts/` route remains and is authenticated by `CRON_SECRET`. Its two-minute Vercel schedule (`*/2 * * * *`) was removed; 805 Financial delivers payment events on the staff-alert line. Finance reconciliation and webhook ingestion remain unchanged; an already-recorded payment alert does not wait for that work.
 
 Production requires `STRIPE_OWNER_ALERTS_ENABLED=true`, `STRIPE_PAYMENT_ALERT_TO` set to the owner-confirmed receiving cell, live Stripe configuration, and the existing Twilio credentials. The shared owner-alert sender is retained. Missing recipient configuration or sender/recipient equality stops delivery with a 503 response. Preview is not enabled.
 
