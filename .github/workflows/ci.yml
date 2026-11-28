@@ -50,7 +50,10 @@ jobs:
         run: npm run test:anatomy
 
       - name: Typecheck
-        run: npm run typecheck
+        # The anatomy dev server writes .next/dev/types while routes are still
+        # being discovered. A torn validator.ts is invalid TypeScript and is not
+        # part of the app. Typecheck the source against a clean tree.
+        run: rm -rf .next && npm run typecheck
 
       - name: Build
         run: npm run build
