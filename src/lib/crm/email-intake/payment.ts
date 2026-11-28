@@ -56,8 +56,15 @@ function agrees(row: PaymentRow, payload: PaymentPayload, quoteId: string, jobId
     && row.payment_type === paymentType(payload.payment.processor);
 }
 
-async function readPayments(db: SupabaseClient, build: (query: ReturnType<SupabaseClient["from"]>) => PromiseLike<QueryResult<PaymentRow[]>>) {
-  const result = await build(db.from("crm_quote_bookkeeping_payments").select(PAYMENT_COLUMNS));
+type PaymentLookup = {
+  eq(column: string, value: string): PaymentLookup;
+  contains(column: string, value: Record<string, string>): PaymentLookup;
+  limit(count: number): PromiseLike<QueryResult<PaymentRow[]>>;
+};
+
+async function readPayments(db: SupabaseClient, apply: (query: PaymentLookup) => PromiseLike<QueryResult<PaymentRow[]>>) {
+  const query = db.from("crm_quote_bookkeeping_payments").select(PAYMENT_COLUMNS) as unknown as PaymentLookup;
+  const result = await apply(query);
   if (result.error) throw new IntakeError(502, "Could not read CRM payments.");
   return result.data || [];
 }
