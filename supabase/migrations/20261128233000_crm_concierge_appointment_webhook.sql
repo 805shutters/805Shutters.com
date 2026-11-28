@@ -14,10 +14,9 @@
 -- sales consultations are included.
 --
 -- The trigger only enqueues. It cannot fail the calendar insert.
--- Draft quotes are created later by crm_concierge_ensure_appointment_quote,
--- which calls allocate_805_quote_id('appointment') and quote_side_mark.
--- A draft stays status draft, with sent_at and signed_at null.
--- This migration does not send email, SMS, or any other customer message.
+-- This migration does not create quotes, allocate 805 IDs, or send
+-- email, SMS, or any other customer message. The cron reads existing
+-- job and quote rows when it builds the payload.
 
 create table public.crm_concierge_webhook_outbox (
   id uuid primary key default gen_random_uuid(),
@@ -29,8 +28,6 @@ create table public.crm_concierge_webhook_outbox (
   sent_at timestamptz,
   lease_token uuid,
   lease_expires_at timestamptz,
-  quote_id uuid,
-  quote_number text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint crm_concierge_webhook_outbox_event_id_key unique (event_id),
@@ -42,9 +39,6 @@ create table public.crm_concierge_webhook_outbox (
 
 comment on table public.crm_concierge_webhook_outbox is
   'One Concierge Manager delivery per crm_calendar_events id. Service role only. A sent row is never sent again.';
-
-comment on column public.crm_concierge_webhook_outbox.quote_number is
-  '805 quote ID already chosen for this appointment, so a retry does not allocate a second one.';
 
 create index crm_concierge_webhook_outbox_due_idx
   on public.crm_concierge_webhook_outbox (next_attempt_at, id)
@@ -75,336 +69,6 @@ $$;
 
 comment on function public.crm_concierge_appointment_qualifies(text, text) is
   'True for a crm_calendar_events sales_consult that is not canceled. install, measure, follow_up, and block are excluded.';
-
-create or replace function public.crm_concierge_quote_is_live(p_status text, p_archived_at timestamptz, p_meta jsonb)
-returns boolean
-language sql
-immutable
-set search_path = ''
-as $$
-  select coalesce(p_archived_at, null) is null
-    and coalesce(p_status, '') not in ('archived', 'lost')
-    and coalesce(p_meta->>'deleted_at', '') = ''
-    and coalesce(p_meta->>'bookkeeping_deleted_at', '') = '';
-$$;
-
-create or replace function public.crm_concierge_phone_key(p_phone text)
-returns text
-language sql
-immutable
-set search_path = ''
-as $$
-  select case
-    when length(right(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'), 10)) = 10
-      then right(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'), 10)
-    else null
-  end;
-$$;
-
-create or replace function public.crm_concierge_name_key(p_name text)
-returns text
-language sql
-immutable
-set search_path = ''
-as $$
-  select nullif(regexp_replace(lower(btrim(coalesce(p_name, ''))), '\s+', ' ', 'g'), '');
-$$;
-
-create or replace function public.crm_concierge_find_issued_number(
-  p_job_id uuid,
-  p_phone_key text,
-  p_name_key text
-)
-returns text
-language plpgsql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-declare
-  v_number text;
-begin
-  select nullif(btrim(q.quote_number), '')
-    into v_number
-  from public.crm_quotes q
-  join public.crm_jobs j on j.id = q.job_id
-  where public.crm_concierge_quote_is_live(q.status, q.archived_at, q.meta)
-    and nullif(btrim(q.quote_number), '') is not null
-    and (
-      j.id = p_job_id
-      or (p_phone_key is not null and public.crm_concierge_phone_key(j.phone) = p_phone_key)
-      or (
-        p_phone_key is null
-        and public.crm_concierge_phone_key(j.phone) is null
-        and p_name_key is not null
-        and public.crm_concierge_name_key(j.customer_name) = p_name_key
-      )
-    )
-  order by (j.id = p_job_id) desc, q.created_at desc
-  limit 1;
-  if v_number is not null then
-    return v_number;
-  end if;
-
-  select nullif(btrim(s.quote_number), '')
-    into v_number
-  from public.sales_quotes s
-  where s.archived_at is null
-    and nullif(btrim(s.quote_number), '') is not null
-    and (
-      s.created_job_id = p_job_id
-      or (p_phone_key is not null and public.crm_concierge_phone_key(s.customer_phone) = p_phone_key)
-      or (
-        p_phone_key is null
-        and public.crm_concierge_phone_key(s.customer_phone) is null
-        and p_name_key is not null
-        and public.crm_concierge_name_key(s.customer_name) = p_name_key
-      )
-    )
-  order by (s.created_job_id = p_job_id) desc, s.created_at desc nulls last
-  limit 1;
-  if v_number is not null then
-    return v_number;
-  end if;
-
-  select nullif(btrim(o.quote_number), '')
-    into v_number
-  from public.crm_concierge_webhook_outbox o
-  join public.crm_calendar_events e on e.id = o.event_id
-  where e.job_id = p_job_id
-    and nullif(btrim(o.quote_number), '') is not null
-  order by o.created_at
-  limit 1;
-  return v_number;
-end;
-$$;
-
-comment on function public.crm_concierge_find_issued_number(uuid, text, text) is
-  '805 quote ID already stored for this job, or for the same customer phone (or the same name when neither job has a phone). Null when none is issued.';
-
-create or replace function public.crm_concierge_ensure_job_draft(
-  p_job_id uuid,
-  p_source text default 'appointment',
-  p_actor_email text default null
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $$
-declare
-  v_source text := nullif(btrim(coalesce(p_source, '')), '');
-  v_customer_name text;
-  v_city text;
-  v_phone_key text;
-  v_name_key text;
-  v_quote_id uuid;
-  v_quote_number text;
-  v_stored_side text;
-  v_status text;
-  v_sent_at timestamptz;
-  v_signed_at timestamptz;
-  v_number text;
-  v_side text;
-  v_created boolean := false;
-  v_reused boolean := false;
-  v_quote_ids jsonb;
-begin
-  if auth.role() is distinct from 'service_role' and not public.is_805_crm_user() then
-    raise exception '805 CRM authentication is required.' using errcode = '42501';
-  end if;
-  if v_source is null then
-    v_source := 'appointment';
-  end if;
-  if v_source is distinct from 'appointment' and v_source is distinct from 'crm_quote' then
-    raise exception 'Quote ID source is not allowed.' using errcode = '22023';
-  end if;
-
-  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('concierge-job-quote:' || p_job_id::text, 0));
-
-  select nullif(btrim(j.customer_name), ''), nullif(btrim(j.city), ''), public.crm_concierge_phone_key(j.phone)
-    into v_customer_name, v_city, v_phone_key
-  from public.crm_jobs j
-  where j.id = p_job_id
-  for update;
-  if not found then
-    raise exception 'CRM job was not found.' using errcode = 'P0002';
-  end if;
-  v_name_key := public.crm_concierge_name_key(v_customer_name);
-  if v_phone_key is not null then
-    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('concierge-customer-phone:' || v_phone_key, 0));
-  elsif v_name_key is not null then
-    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('concierge-customer-name:' || v_name_key, 0));
-  end if;
-
-  select q.id, nullif(btrim(q.quote_number), ''), nullif(btrim(q.side_mark), ''), q.status, q.sent_at, q.signed_at
-    into v_quote_id, v_quote_number, v_stored_side, v_status, v_sent_at, v_signed_at
-  from public.crm_quotes q
-  where q.job_id = p_job_id
-    and public.crm_concierge_quote_is_live(q.status, q.archived_at, q.meta)
-  order by (nullif(btrim(q.quote_number), '') is null), q.created_at desc
-  limit 1
-  for update;
-
-  if v_quote_id is not null and v_quote_number is not null then
-    v_number := v_quote_number;
-    v_side := coalesce(v_stored_side, public.quote_side_mark(v_customer_name, v_number));
-    v_reused := true;
-  elsif v_quote_id is not null and v_status = 'draft' and v_sent_at is null and v_signed_at is null then
-    v_number := public.crm_concierge_find_issued_number(p_job_id, v_phone_key, v_name_key);
-    v_reused := v_number is not null;
-    if v_number is null then
-      v_number := public.allocate_805_quote_id(v_source);
-    end if;
-    v_side := coalesce(v_stored_side, public.quote_side_mark(v_customer_name, v_number));
-    update public.crm_quotes
-    set quote_number = v_number,
-        side_mark = v_side,
-        side_mark_overridden = false,
-        customer_name = coalesce(nullif(btrim(customer_name), ''), v_customer_name)
-    where id = v_quote_id
-      and status = 'draft'
-      and sent_at is null
-      and signed_at is null
-      and quote_number is null;
-    if not found then
-      select nullif(btrim(quote_number), ''), nullif(btrim(side_mark), '')
-        into v_number, v_side
-      from public.crm_quotes
-      where id = v_quote_id;
-      v_reused := true;
-    end if;
-  elsif v_quote_id is not null then
-    v_reused := true;
-  else
-    v_number := public.crm_concierge_find_issued_number(p_job_id, v_phone_key, v_name_key);
-    v_reused := v_number is not null;
-    if v_number is null then
-      v_number := public.allocate_805_quote_id(v_source);
-    end if;
-    v_side := public.quote_side_mark(v_customer_name, v_number);
-    insert into public.crm_quotes (
-      job_id, status, quote_number, customer_name, side_mark, side_mark_overridden,
-      quote_total, materials_cost, labor_cost, discount, tax, deposit_required, balance_due,
-      sent_at, signed_at, meta
-    ) values (
-      p_job_id, 'draft', v_number, v_customer_name, v_side, false,
-      0, 0, 0, 0, 0, 0, 0,
-      null, null,
-      case
-        when v_source = 'appointment' then jsonb_build_object('createdVia', 'appointment', 'conciergeDraft', true)
-        else jsonb_strip_nulls(jsonb_build_object(
-          'createdVia', 'consultation',
-          'createdBy', nullif(btrim(coalesce(p_actor_email, '')), '')
-        ))
-      end
-    )
-    returning id into v_quote_id;
-    v_created := true;
-  end if;
-
-  select coalesce(jsonb_agg(q.id order by q.created_at), '[]'::jsonb)
-    into v_quote_ids
-  from public.crm_quotes q
-  where q.job_id = p_job_id
-    and public.crm_concierge_quote_is_live(q.status, q.archived_at, q.meta);
-
-  return jsonb_build_object(
-    'job_id', p_job_id,
-    'quote_id', v_quote_id,
-    'quote_ids', v_quote_ids,
-    'job_number', v_number,
-    'side_mark', v_side,
-    'customer_name', v_customer_name,
-    'city', v_city,
-    'created', v_created,
-    'reused', v_reused
-  );
-end;
-$$;
-
-comment on function public.crm_concierge_ensure_job_draft(uuid, text, text) is
-  'Get or create one draft crm_quotes row for a job. Reuses an 805 ID already issued for the job or customer. Allocates with allocate_805_quote_id only when none exists. The new row stays draft and is not sent.';
-
-create or replace function public.crm_concierge_ensure_appointment_quote(p_event_id uuid)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $$
-declare
-  v_event public.crm_calendar_events%rowtype;
-  v_draft jsonb;
-  v_customer text;
-  v_city text;
-begin
-  if auth.role() is distinct from 'service_role' and not public.is_805_crm_user() then
-    raise exception '805 CRM authentication is required.' using errcode = '42501';
-  end if;
-
-  select *
-    into v_event
-  from public.crm_calendar_events
-  where id = p_event_id;
-  if not found then
-    return jsonb_build_object('skipped', true, 'event_id', p_event_id);
-  end if;
-  if not public.crm_concierge_appointment_qualifies(v_event.event_type, v_event.status) then
-    return jsonb_build_object(
-      'skipped', true,
-      'event_id', v_event.id,
-      'event_type', v_event.event_type,
-      'status', v_event.status
-    );
-  end if;
-
-  if v_event.job_id is null then
-    v_customer := coalesce(
-      nullif(btrim(v_event.meta #>> '{appointmentCustomer,name}'), ''),
-      nullif(btrim(v_event.meta->>'customer_name'), '')
-    );
-    v_city := coalesce(
-      nullif(btrim(v_event.meta #>> '{appointmentCustomer,city}'), ''),
-      nullif(btrim(v_event.meta->>'city'), '')
-    );
-    return jsonb_build_object(
-      'skipped', false,
-      'event_id', v_event.id,
-      'job_id', null,
-      'customer_name', v_customer,
-      'city', v_city,
-      'quote_ids', '[]'::jsonb,
-      'job_number', null,
-      'side_mark', null,
-      'event_type', v_event.event_type,
-      'status', v_event.status,
-      'start_at', v_event.start_at,
-      'created_at', v_event.created_at,
-      'created', false,
-      'reused', false
-    );
-  end if;
-
-  v_draft := public.crm_concierge_ensure_job_draft(v_event.job_id, 'appointment', null);
-  update public.crm_concierge_webhook_outbox
-  set quote_id = nullif(v_draft->>'quote_id', '')::uuid,
-      quote_number = nullif(v_draft->>'job_number', ''),
-      updated_at = pg_catalog.now()
-  where event_id = v_event.id;
-
-  return v_draft || jsonb_build_object(
-    'skipped', false,
-    'event_id', v_event.id,
-    'event_type', v_event.event_type,
-    'status', v_event.status,
-    'start_at', v_event.start_at,
-    'created_at', v_event.created_at
-  );
-end;
-$$;
-
-comment on function public.crm_concierge_ensure_appointment_quote(uuid) is
-  'Idempotent draft for one sales consultation. Calls allocate_805_quote_id with source appointment only when that job or customer has no issued 805 ID. Does not email or text the customer.';
 
 create or replace function public.crm_concierge_enqueue_appointment()
 returns trigger
@@ -554,19 +218,11 @@ comment on function public.crm_concierge_webhook_finish(uuid, uuid, text, text, 
   'Finish one leased Concierge delivery. A mismatched lease token does not change the row.';
 
 revoke all on function public.crm_concierge_appointment_qualifies(text, text) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_quote_is_live(text, timestamptz, jsonb) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_phone_key(text) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_name_key(text) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_find_issued_number(uuid, text, text) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_ensure_job_draft(uuid, text, text) from public, anon, authenticated, service_role;
-revoke all on function public.crm_concierge_ensure_appointment_quote(uuid) from public, anon, authenticated, service_role;
 revoke all on function public.crm_concierge_enqueue_appointment() from public, anon, authenticated, service_role;
 revoke all on function public.crm_concierge_webhook_claim(integer) from public, anon, authenticated, service_role;
 revoke all on function public.crm_concierge_webhook_finish(uuid, uuid, text, text, timestamptz) from public, anon, authenticated, service_role;
 
 grant execute on function public.crm_concierge_enqueue_appointment() to authenticated, service_role;
-grant execute on function public.crm_concierge_ensure_job_draft(uuid, text, text) to service_role;
-grant execute on function public.crm_concierge_ensure_appointment_quote(uuid) to service_role;
 grant execute on function public.crm_concierge_webhook_claim(integer) to service_role;
 grant execute on function public.crm_concierge_webhook_finish(uuid, uuid, text, text, timestamptz) to service_role;
 

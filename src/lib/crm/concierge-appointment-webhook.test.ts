@@ -1,7 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createQuoteForJob } from "@/lib/crm/quote-builder";
 import {
   CONCIERGE_MAX_ATTEMPTS,
   buildConciergeAppointmentPayload,
@@ -9,10 +8,12 @@ import {
   conciergeBackoffMs,
   conciergeWebhookConfigured,
   formatPacificIso,
+  loadConciergeAppointment,
   processConciergeAppointmentWebhooks,
   resetConciergeUnconfiguredLog,
   scheduleConciergeAppointmentNotification,
   signConciergeBody,
+  supabaseConciergeStore,
   type ConciergeDraft,
   type ConciergeOutboxRow,
   type ConciergeStore,
@@ -103,7 +104,7 @@ class MemoryOutbox implements ConciergeStore {
     return true;
   }
 
-  async ensure(eventId: string) {
+  async load(eventId: string) {
     return this.drafts.get(eventId) ?? draft({ event_id: eventId });
   }
 
@@ -283,26 +284,63 @@ describe("concierge appointment delivery", () => {
   });
 });
 
-it("reuses the reserved draft instead of allocating a second 805 ID", async () => {
-  const rpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
-    expect(name).toBe("crm_concierge_ensure_job_draft");
-    expect(args).toMatchObject({ p_job_id: "job-1", p_source: "crm_quote" });
-    return { data: { quote_id: "quote-1", created: false, job_number: "805-K7M" }, error: null };
+it("reads an existing quote number and never writes a quote table", async () => {
+  const writes: string[] = [];
+  const eventId = "10000000-0000-4000-8000-000000000010";
+  const jobId = "10000000-0000-4000-8000-000000000001";
+  const quoteId = "10000000-0000-4000-8000-000000000002";
+  const client = {
+    from(table: string) {
+      const query = {
+        select() { return query; },
+        eq() { return query; },
+        order() { return query; },
+        insert() { writes.push(`${table}.insert`); return query; },
+        update() { writes.push(`${table}.update`); return query; },
+        delete() { writes.push(`${table}.delete`); return query; },
+        upsert() { writes.push(`${table}.upsert`); return query; },
+        maybeSingle: async () => table === "crm_calendar_events"
+          ? { data: { id: eventId, job_id: jobId, event_type: "sales_consult", status: "scheduled", start_at: "2026-07-15T17:00:00.000Z", created_at: "2026-07-01T15:04:05.000Z", meta: {} }, error: null }
+          : { data: { customer_name: "Pat Garcia", city: "Ventura" }, error: null },
+        then(resolve: (value: unknown) => unknown) {
+          return Promise.resolve({
+            data: [{ id: quoteId, quote_number: "805-K7M", side_mark: "Garcia 805-K7M", status: "draft", archived_at: null, meta: {}, created_at: "2026-07-01T00:00:00.000Z" }],
+            error: null,
+          }).then(resolve);
+        },
+      };
+      return query;
+    },
+    async rpc(name: string) {
+      if (name === "crm_concierge_webhook_claim") {
+        return { data: [{ id: "outbox-1", event_id: eventId, status: "leased", attempts: 1, last_error: null, next_attempt_at: "2026-07-15T17:00:00.000Z", sent_at: null, lease_token: "lease-1", lease_expires_at: "2026-07-15T17:01:30.000Z" }], error: null };
+      }
+      if (name === "crm_concierge_webhook_finish") return { data: true, error: null };
+      throw new Error(name);
+    },
+  };
+  const loaded = await loadConciergeAppointment(client as never, eventId);
+  expect(loaded).toMatchObject({ quote_ids: [quoteId], job_number: "805-K7M", side_mark: "Garcia 805-K7M", customer_name: "Pat Garcia" });
+  const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+  await processConciergeAppointmentWebhooks({
+    env: { CONCIERGE_MANAGER_WEBHOOK_URL: URL, CONCIERGE_MANAGER_WEBHOOK_SECRET: SECRET },
+    store: supabaseConciergeStore(client as never),
+    fetchImpl,
+    now: new Date("2026-07-15T17:00:00.000Z"),
   });
-  const result = await createQuoteForJob({ rpc } as never, "job-1", { email: "805@805shutters.com" });
-  expect(result).toEqual({ quoteId: "quote-1", created: false });
-  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(writes).toEqual([]);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+  expect(body).toMatchObject({ test: false, quote_ids: [quoteId], job_number: "805-K7M", side_mark: "Garcia 805-K7M" });
 });
 
-it("keeps the concierge migration additive and free of customer messaging", () => {
+it("keeps the concierge migration additive and free of quote writes", () => {
   const sql = readFileSync("supabase/migrations/20261128233000_crm_concierge_appointment_webhook.sql", "utf8");
-  expect(sql).toContain("allocate_805_quote_id(v_source)");
-  expect(sql).toContain("quote_side_mark");
-  expect(sql).toContain("'appointment'");
   expect(sql).toContain("on conflict (event_id) do nothing");
   expect(sql).toContain("crm_concierge_enqueue_skipped");
   expect(sql).toContain("force row level security");
   expect(sql).not.toMatch(/\bdrop\s+(table|column|function|schema)\b/i);
+  expect(sql).not.toMatch(/allocate_805_quote_id|quote_side_mark|insert\s+into\s+public\.crm_quotes|update\s+public\.crm_quotes|sales_quotes/i);
   expect(sql).not.toMatch(/twilio|crm_customer_signed_contract_email_outbox|net\.http_post/i);
   expect(sql).not.toContain(SECRET);
   const config = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons: { path: string; schedule: string }[] };

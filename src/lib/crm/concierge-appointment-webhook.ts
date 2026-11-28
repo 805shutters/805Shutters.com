@@ -33,8 +33,6 @@ export type ConciergeDraft = {
   status?: string | null;
   start_at?: string | null;
   created_at?: string | null;
-  created?: boolean;
-  reused?: boolean;
 };
 
 export type ConciergeAppointmentPayload = {
@@ -61,7 +59,7 @@ export type ConciergeStore = {
     error: string | null;
     nextAttemptAt: string | null;
   }): Promise<boolean>;
-  ensure(eventId: string): Promise<ConciergeDraft>;
+  load(eventId: string): Promise<ConciergeDraft>;
 };
 
 type Warn = (message: string) => void;
@@ -212,9 +210,8 @@ function deliveryError(status: number) {
 
 function draftError(error: { message?: string } | null | undefined) {
   const message = error?.message || "";
-  if (/CRM job was not found/.test(message)) return "CRM job was not found.";
-  if (/authentication is required/i.test(message)) return "Quote ID authentication failed.";
-  return "Draft quote could not be prepared.";
+  if (/authentication is required/i.test(message)) return "Concierge outbox authentication failed.";
+  return "Appointment details could not be loaded.";
 }
 
 export async function processConciergeAppointmentWebhooks(options: {
@@ -268,9 +265,9 @@ async function deliverOne(input: {
 
   let draft: ConciergeDraft;
   try {
-    draft = await input.store.ensure(input.row.event_id);
+    draft = await input.store.load(input.row.event_id);
   } catch (error) {
-    console.error("[concierge] appointment draft was not prepared", { eventId: input.row.event_id });
+    console.error("[concierge] appointment details were not loaded", { eventId: input.row.event_id });
     const message = draftError(error instanceof Error ? error : null);
     const failed = input.row.attempts >= CONCIERGE_MAX_ATTEMPTS;
     await finish(failed ? "failed" : "retry", message);
@@ -345,31 +342,100 @@ export function supabaseConciergeStore(supabase: SupabaseClient): ConciergeStore
       if (error) throw new Error("Concierge outbox finish failed");
       return data === true;
     },
-    async ensure(eventId) {
-      const { data, error } = await supabase.rpc("crm_concierge_ensure_appointment_quote", { p_event_id: eventId });
-      if (error) throw error;
-      return normalizeDraft(data);
+    async load(eventId) {
+      return loadConciergeAppointment(supabase, eventId);
     },
   };
 }
 
-function normalizeDraft(data: unknown): ConciergeDraft {
-  const record = data && typeof data === "object" ? data as Record<string, unknown> : {};
-  const quoteIds = Array.isArray(record.quote_ids) ? record.quote_ids.filter((id): id is string => typeof id === "string") : [];
+type QuoteRead = {
+  id?: string;
+  quote_number?: string | null;
+  side_mark?: string | null;
+  status?: string | null;
+  archived_at?: string | null;
+  meta?: unknown;
+  created_at?: string | null;
+};
+
+function liveQuote(quote: QuoteRead) {
+  const meta = quote.meta && typeof quote.meta === "object" && !Array.isArray(quote.meta)
+    ? quote.meta as Record<string, unknown>
+    : {};
+  return !quote.archived_at
+    && !["archived", "lost"].includes(String(quote.status || ""))
+    && !meta.deleted_at
+    && !meta.bookkeeping_deleted_at;
+}
+
+export async function loadConciergeAppointment(supabase: SupabaseClient, eventId: string): Promise<ConciergeDraft> {
+  const eventResult = await supabase
+    .from("crm_calendar_events")
+    .select("id, job_id, event_type, status, start_at, created_at, meta")
+    .eq("id", eventId)
+    .maybeSingle();
+  if (eventResult.error) throw eventResult.error;
+  const event = eventResult.data as {
+    id: string;
+    job_id: string | null;
+    event_type: string;
+    status: string;
+    start_at: string;
+    created_at: string;
+    meta?: Record<string, unknown> | null;
+  } | null;
+  if (!event) return { skipped: true, event_id: eventId };
+  if (!conciergeAppointmentQualifies(event.event_type, event.status)) {
+    return { skipped: true, event_id: event.id, event_type: event.event_type, status: event.status };
+  }
+  const meta = event.meta && typeof event.meta === "object" ? event.meta : {};
+  const appointmentCustomer = meta.appointmentCustomer && typeof meta.appointmentCustomer === "object"
+    ? meta.appointmentCustomer as Record<string, unknown>
+    : {};
+  if (!event.job_id) {
+    return {
+      skipped: false,
+      event_id: event.id,
+      job_id: null,
+      customer_name: textOrNull(appointmentCustomer.name) || textOrNull(meta.customer_name),
+      city: textOrNull(appointmentCustomer.city) || textOrNull(meta.city),
+      quote_ids: [],
+      job_number: null,
+      side_mark: null,
+      event_type: event.event_type,
+      status: event.status,
+      start_at: event.start_at,
+      created_at: event.created_at,
+    };
+  }
+
+  const [jobResult, quoteResult] = await Promise.all([
+    supabase.from("crm_jobs").select("customer_name, city").eq("id", event.job_id).maybeSingle(),
+    supabase.from("crm_quotes").select("id, quote_number, side_mark, status, archived_at, meta, created_at").eq("job_id", event.job_id),
+  ]);
+  if (jobResult.error) throw jobResult.error;
+  if (quoteResult.error) throw quoteResult.error;
+  const job = jobResult.data as { customer_name?: string | null; city?: string | null } | null;
+  const quotes = ((quoteResult.data || []) as QuoteRead[])
+    .filter(liveQuote)
+    .sort((left, right) => String(left.created_at || "").localeCompare(String(right.created_at || "")));
+  const numbered = [...quotes].reverse().find((quote) => textOrNull(quote.quote_number));
   return {
-    skipped: record.skipped === true,
-    event_id: typeof record.event_id === "string" ? record.event_id : undefined,
-    job_id: typeof record.job_id === "string" ? record.job_id : null,
-    customer_name: typeof record.customer_name === "string" ? record.customer_name : null,
-    city: typeof record.city === "string" ? record.city : null,
-    quote_ids: quoteIds,
-    job_number: typeof record.job_number === "string" ? record.job_number : null,
-    side_mark: typeof record.side_mark === "string" ? record.side_mark : null,
-    event_type: typeof record.event_type === "string" ? record.event_type : null,
-    status: typeof record.status === "string" ? record.status : null,
-    start_at: typeof record.start_at === "string" ? record.start_at : null,
-    created_at: typeof record.created_at === "string" ? record.created_at : null,
-    created: record.created === true,
-    reused: record.reused === true,
+    skipped: false,
+    event_id: event.id,
+    job_id: event.job_id,
+    customer_name: textOrNull(job?.customer_name) || textOrNull(appointmentCustomer.name) || textOrNull(meta.customer_name),
+    city: textOrNull(job?.city) || textOrNull(appointmentCustomer.city) || textOrNull(meta.city),
+    quote_ids: quotes.flatMap((quote) => quote.id ? [quote.id] : []),
+    job_number: textOrNull(numbered?.quote_number),
+    side_mark: textOrNull(numbered?.side_mark),
+    event_type: event.event_type,
+    status: event.status,
+    start_at: event.start_at,
+    created_at: event.created_at,
   };
+}
+
+function textOrNull(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
