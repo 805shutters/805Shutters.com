@@ -38,6 +38,13 @@ export function isKenCrmRequestAllowed(email: string | null | undefined, method:
     && ["/api/crm/session", "/api/crm/ken-payoff"].includes(pathname.replace(/\/$/, ""));
 }
 
+function isQuoteBuildError(error: unknown): error is { message: string; status: number } {
+  return error instanceof Error
+    && error.name === "QuoteBuildError"
+    && "status" in error
+    && typeof error.status === "number";
+}
+
 function getBearerToken(request: NextRequest) {
   const authorization = request.headers.get("authorization") || "";
   const [scheme, token] = authorization.split(" ");
@@ -165,7 +172,7 @@ export async function requireQuoteFrontDoorActor(request: NextRequest): Promise<
 }
 
 export function crmAuthErrorResponse(error: unknown) {
-  if (error instanceof CrmAuthError || error instanceof QuoterServiceAuthError) {
+  if (error instanceof CrmAuthError || error instanceof QuoterServiceAuthError || isQuoteBuildError(error)) {
     return NextResponse.json({ message: error.message }, { status: error.status });
   }
 
