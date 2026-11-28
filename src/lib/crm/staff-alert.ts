@@ -9,7 +9,8 @@ import { getSupabaseServiceClient } from "@/lib/supabase-server";
 const PACIFIC = "America/Los_Angeles";
 const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MESSAGING_SERVICE_PREFIX = "MG60d4";
-const SALE_OR_SIGNING_TOKENS = new Set(["sale", "sold", "signed", "signing", "signature"]);
+const SALE_TOKENS = new Set(["sale", "sold"]);
+const SIGNING_TOKENS = new Set(["signed", "signing", "signature"]);
 const PAYMENT_TOKENS = new Set(["payment", "payments", "paid", "deposit"]);
 const DEDUPE_STATUSES = ["sent", "held"] as const;
 export const STAFF_ALERT_CLAIM_LEASE_MS = 15 * 60 * 1000;
@@ -132,10 +133,13 @@ export function staffAlertText(input: { customer: string; job_number: string; mi
   return `805 ALERT | ${input.customer} | ${input.job_number} | missing: ${input.missing.join(", ")} | from ${input.from_bot}`;
 }
 
+/** A payment token next to a sale token is a payment alert. A sale or signing with no payment token is rejected. */
 export function isSaleOrSigningEvent(eventType: string): boolean {
   const tokens = eventType.trim().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  if (tokens.some((token) => SALE_OR_SIGNING_TOKENS.has(token))) return true;
   const payment = tokens.some((token) => PAYMENT_TOKENS.has(token));
+  const sale = tokens.some((token) => SALE_TOKENS.has(token));
+  if (payment && sale) return false;
+  if (sale || tokens.some((token) => SIGNING_TOKENS.has(token))) return true;
   return tokens.includes("accepted") && !payment;
 }
 

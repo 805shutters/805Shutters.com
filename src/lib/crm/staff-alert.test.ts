@@ -180,7 +180,7 @@ describe("staff alert validation and event policy", () => {
     expect(store.rows).toEqual([]);
   });
 
-  it.each(["sale", "sold", "quote_sold", "contract_signed", "signed", "signing", "signature", "accepted", "Contract Signed", "sale_payment"])(
+  it.each(["sale", "sold", "quote_sold", "contract_signed", "signed", "signing", "signature", "accepted", "Contract Signed"])(
     "rejects %s and logs it",
     async (eventType) => {
       const { deps, store } = harness("2026-01-16T04:00:00.000Z");
@@ -190,6 +190,20 @@ describe("staff alert validation and event policy", () => {
       expect(await response.json()).toMatchObject({ status: "rejected", error: "Sale and contract-signing events are not texted." });
       expect(store.rows.map((row) => row.status)).toEqual(["rejected"]);
       expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["sale_payment", "payment_sale", "sale_and_payment", "payment"])(
+    "sends %s as a payment alert",
+    async (eventType) => {
+      const { deps, store } = harness();
+      const fetch = twilioOk();
+      const response = await handleStaffAlert(request({ ...alertBody, event_type: eventType }, TOKEN), deps);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: "sent" });
+      expect(store.rows[0]?.status).toBe("sent");
+      expect(store.rows[0]?.event_type).toBe(eventType);
+      expect(fetch).toHaveBeenCalledTimes(2);
     },
   );
 
