@@ -724,24 +724,66 @@ function candidateAppliedOrderRefs(candidate: OrderCogsCandidate) {
   ];
 }
 
-function orderKey(manufacturer: string | null | undefined, orderNumber: string | null | undefined) {
+/** Natural key the order-cogs cron stores in meta.orderCogsOrderKeys. */
+export function orderCogsNaturalKey(manufacturer: string | null | undefined, orderNumber: string | null | undefined) {
   return manufacturer && orderNumber ? `${manufacturer.toLowerCase()}:${orderNumber.toLowerCase()}` : null;
+}
+
+function orderKey(manufacturer: string | null | undefined, orderNumber: string | null | undefined) {
+  return orderCogsNaturalKey(manufacturer, orderNumber);
 }
 
 function candidateAppliedOrderKeys(candidate: OrderCogsCandidate) {
   return stringList(candidate.meta.orderCogsOrderKeys).map((value) => value.toLowerCase());
 }
 
-function candidateAlreadyApplied(candidate: OrderCogsCandidate, extraction: ExtractedOrderCogs, gmailMessageId: string) {
-  if (candidateAppliedMessageIds(candidate).includes(gmailMessageId)) return true;
-  const key = orderKey(extraction.manufacturer, extraction.orderNumber);
-  if (key && candidateAppliedOrderKeys(candidate).includes(key)) return true;
+/**
+ * True when this manufacturer order was already written by the order-cogs cron
+ * or by email intake. The natural key is meta.orderCogsOrderKeys
+ * (`manufacturer:orderNumber`). A positive COGS total plus the same order ref
+ * on a matching manufacturer is the older cron marker.
+ */
+export function orderCogsAlreadyApplied(input: {
+  meta: unknown;
+  manufacturerName?: string | null;
+  manufacturerOrderRef?: string | null;
+  cogsAmount?: number | null;
+  manufacturer?: string | null;
+  orderNumber?: string | null;
+  messageId?: string | null;
+}) {
+  const meta = recordMeta(input.meta);
+  const messageIds = [
+    ...stringList(meta.orderCogsMessageIds),
+    ...stringList(meta.orderCogsMessageId),
+    ...stringList(meta.orderCogsGmailMessageIds),
+  ];
+  if (input.messageId && messageIds.includes(input.messageId)) return true;
+  const key = orderCogsNaturalKey(input.manufacturer, input.orderNumber);
+  if (key && stringList(meta.orderCogsOrderKeys).map((value) => value.toLowerCase()).includes(key)) return true;
+  const refs = [
+    ...stringList(meta.orderCogsOrderRefs),
+    ...stringList(meta.orderCogsOrderRef),
+    ...orderRefList(input.manufacturerOrderRef ?? null),
+  ];
   return Boolean(
-    extraction.orderNumber &&
-      roundMoney(candidate.cogsAmount) > 0 &&
-      (!candidate.manufacturerName || candidate.manufacturerName === extraction.manufacturer) &&
-      candidateAppliedOrderRefs(candidate).includes(extraction.orderNumber)
+    input.orderNumber &&
+      roundMoney(input.cogsAmount ?? 0) > 0 &&
+      (!input.manufacturerName || input.manufacturerName === input.manufacturer) &&
+      refs.includes(input.orderNumber)
   );
+}
+
+function candidateAlreadyApplied(candidate: OrderCogsCandidate, extraction: ExtractedOrderCogs, gmailMessageId: string) {
+  return orderCogsAlreadyApplied({
+    meta: candidate.meta,
+    manufacturerName: candidate.manufacturerName,
+    manufacturerOrderRef: candidate.manufacturerOrderRef,
+    cogsAmount: candidate.cogsAmount,
+    manufacturer: extraction.manufacturer,
+    orderNumber: extraction.orderNumber,
+    messageId: gmailMessageId,
+  });
 }
 
 function nextOrderCogsMeta(

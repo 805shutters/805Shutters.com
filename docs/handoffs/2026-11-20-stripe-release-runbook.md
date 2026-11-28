@@ -46,7 +46,7 @@ No external Grok catalog was supplied or edited. Do not invent tool names. Map t
 | GET `/api/crm/stripe` | Authenticated, read-only evidence: account, livemode, canReview, truncated, requests, objects, events, sync, bank_matches, alerts. Reads up to 501 per collection to signal the 500-row view limit. |
 | POST `/api/crm/stripe` | Mike-only. `action:sync`; `action:expire,sessionId`; `action:clearance,targetId,evidence,confirmObligationsResolved:true`; or `action:bank,payoutId,bankTransactionId,bankDate,amountCents,evidence`. Server chooses account/actor. These mutate state and require appropriate task authority. Clearance records reviewed evidence; it does not cancel provider obligations itself. |
 | POST `/api/webhooks/stripe` | Raw Stripe signature, exact mode/account; persist supported event identity before ACK. No Grok substitution for provider evidence. |
-| GET/POST `/api/cron/stripe-payments` | Bearer cron secret, `STRIPE_SYNC_ENABLED=true`; bounded recovery and separately flagged owner alerts. Ten-minute Vercel cadence. Do not treat a successful invocation as fully reconciled history. |
+| GET/POST `/api/cron/stripe-payments` | Bearer cron secret, `STRIPE_SYNC_ENABLED=true`; bounded recovery and separately flagged owner alerts. The ten-minute Vercel schedule (`*/10 * * * *` on `/api/cron/stripe-payments/`) was removed; 805 Financial performs this through the 805 CRM Writer. Do not treat a successful invocation as fully reconciled history. |
 
 ## Production release sequence — approval/configuration gates
 
