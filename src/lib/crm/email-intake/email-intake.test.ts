@@ -533,7 +533,7 @@ describe("email intake dispatcher", () => {
 
     const vercel = readFileSync(join(process.cwd(), "vercel.json"), "utf8");
     const cron = readFileSync(join(process.cwd(), "src/app/api/cron/installation-invoices/route.ts"), "utf8");
-    expect(vercel).toContain('"/api/cron/installation-invoices/"');
+    expect(vercel).not.toContain('"/api/cron/installation-invoices/"');
     expect(cron).toContain("processInstallationInvoiceInbox");
 
     const dropped = ["create_quote_v2_draft", "allocate_805_quote_id", "quote_side_mark", "mutate_quote_v2_structure", "set_sales_quote_line_price", "set_quote_live_margin", "grant ", "revoke "];

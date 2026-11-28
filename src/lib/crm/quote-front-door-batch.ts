@@ -13,6 +13,7 @@ import {
   type SequenceDetailRow,
 } from "@/lib/crm/quote-front-door";
 import { mutateSalesQuoteV2Structure, parseSalesQuoteV2StructureBody } from "@/lib/crm/sales-quote-v2-structure";
+import { restoreQuoteBuildShipping, type QuoteBuildDb } from "@/lib/crm/quote-build-v1";
 import {
   quoteButtonProduct,
   type QuoteButtonChoice,
@@ -72,7 +73,7 @@ export type QuoteStructureWriter = {
     expectedRevision: number;
     idempotencyKey: string;
     operations: QuoteButtonStructureOperation[];
-  }): Promise<{ quoteId: string; revision: number; status: "draft"; quoteV2Status: "draft" | "stale" }>;
+  }): Promise<{ quoteId: string; revision: number; status: "draft"; quoteV2Status: "draft" | "stale" | "priced" | "blocked" }>;
 };
 
 export type QuoteButtonReask = {
@@ -101,7 +102,7 @@ export type QuoteButtonBatchResult = {
   message: string;
   sent: false;
   operations: QuoteButtonStructureOperation[];
-  quote: { id: string; status: "draft"; sent: false; revision: number; quoteV2Status: "draft" | "stale" } | null;
+  quote: { id: string; status: "draft"; sent: false; revision: number; quoteV2Status: "draft" | "stale" | "priced" | "blocked" } | null;
 };
 
 type ScreenModel = {
@@ -363,11 +364,16 @@ export function salesQuoteStructureWriter(supabase: SupabaseClient): QuoteStruct
         operations: input.operations,
       });
       const result = await mutateSalesQuoteV2Structure(supabase, input.quoteId, input.actorId, parsed);
+      const restored = await restoreQuoteBuildShipping(supabase as unknown as QuoteBuildDb, {
+        quoteId: result.quoteId,
+        actorId: input.actorId,
+        revision: result.revision,
+      });
       return {
         quoteId: result.quoteId,
-        revision: result.revision,
+        revision: restored?.revision ?? result.revision,
         status: "draft",
-        quoteV2Status: result.quoteV2Status,
+        quoteV2Status: restored?.quoteV2Status ?? result.quoteV2Status,
       };
     },
   };
