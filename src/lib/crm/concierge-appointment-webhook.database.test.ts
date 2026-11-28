@@ -4,7 +4,7 @@ import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 const db = new PGlite({ extensions: { pgcrypto } });
-const migration = readFileSync("supabase/migrations/20261128210000_crm_concierge_appointment_webhook.sql", "utf8");
+const migration = readFileSync("supabase/migrations/20261128233000_crm_concierge_appointment_webhook.sql", "utf8");
 
 const JOB = "10000000-0000-4000-8000-000000000001";
 const OTHER_JOB = "10000000-0000-4000-8000-000000000003";

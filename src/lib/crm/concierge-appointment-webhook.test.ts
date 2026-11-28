@@ -295,7 +295,7 @@ it("reuses the reserved draft instead of allocating a second 805 ID", async () =
 });
 
 it("keeps the concierge migration additive and free of customer messaging", () => {
-  const sql = readFileSync("supabase/migrations/20261128210000_crm_concierge_appointment_webhook.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261128233000_crm_concierge_appointment_webhook.sql", "utf8");
   expect(sql).toContain("allocate_805_quote_id(v_source)");
   expect(sql).toContain("quote_side_mark");
   expect(sql).toContain("'appointment'");
