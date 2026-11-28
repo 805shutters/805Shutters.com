@@ -524,7 +524,7 @@ describe("email intake endpoint", () => {
 });
 
 describe("email intake dispatcher", () => {
-  it("leaves other intake types and the installation invoice cron alone", async () => {
+  it("leaves other intake types alone and keeps the installation invoice route", async () => {
     const db = memory();
     expect(await dispatchEmailIntake(db as never, { type: "ORDER_CONFIRMED", message_id: "other" })).toBeNull();
     expect(await dispatchEmailIntake(db as never, { type: "SHIPPED" })).toBeNull();

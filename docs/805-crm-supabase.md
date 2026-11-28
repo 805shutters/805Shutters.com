@@ -89,13 +89,22 @@ CRM access is intentionally limited in code to exactly these three users:
 - `khill31@msn.com`
 
 The Quoter bot is not one of those users and does not get a `crm_profiles` row.
-It presents `QUOTER_SERVICE_TOKEN` and can call only the five
+It presents `QUOTER_SERVICE_TOKEN` and can call only the
 `/api/crm/quote-front-door/*` routes. The server hashes the environment value
 and the bearer token before comparing them. A missing or blank value fails
 closed. Put the secret in the Vercel project environment or the Grok vault, not
-in the repo. Before a write, the bot reads
+in the repo. That same secret is the 805 Quote Builder token. Before a write, the bot reads
 `GET /api/crm/quote-front-door/customers` once to check the token, retries that
 read once on 401 or 403, and stops without writing if the check still fails.
+
+Three database roles split later direct connections. They are created `NOLOGIN`
+with no password in the repo. `bot_crm_writer` may insert and update job tables.
+`bot_quote_builder` may insert and update quote, line, and item tables.
+`bot_fetch_readonly` may select those tables. Mike enables `LOGIN` and sets each
+password out of band. The migration does not revoke `service_role` or `postgres`.
+HTTP callers still use bearer tokens, not these roles: `EMAIL_INTAKE_BOT_TOKEN`
+may `POST /api/crm/email-intake/` only, `QUOTER_SERVICE_TOKEN` stays on the quote
+front door, and `FETCH_BOT_TOKEN` may `GET /api/crm/fetch/` only.
 
 Use this local readiness check after adding environment values and migrations:
 

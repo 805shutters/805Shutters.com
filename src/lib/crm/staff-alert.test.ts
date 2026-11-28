@@ -620,18 +620,21 @@ describe("staff alert migration", () => {
     const concierge = "20261129003000_crm_concierge_appointment_webhook.sql";
     const emailIntake = "20261129010000_crm_email_intake.sql";
     const emailIntakePayments = "20261129020000_email_intake_invoice_payment.sql";
+    const writers = "20261129140000_bot_single_writer_roles.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
     expect(names.includes(emailIntake)).toBe(true);
     expect(names.includes(emailIntakePayments)).toBe(true);
+    expect(names.includes(writers)).toBe(true);
     for (const name of names) {
-      if (name !== file && name !== customerEmail && name !== concierge && name !== emailIntake && name !== emailIntakePayments) expect(file > name).toBe(true);
+      if (name !== file && name !== customerEmail && name !== concierge && name !== emailIntake && name !== emailIntakePayments && name !== writers) expect(file > name).toBe(true);
     }
     expect(customerEmail > file).toBe(true);
     expect(concierge > customerEmail).toBe(true);
     expect(emailIntake > concierge).toBe(true);
     expect(emailIntakePayments > emailIntake).toBe(true);
+    expect(writers > emailIntakePayments).toBe(true);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");
