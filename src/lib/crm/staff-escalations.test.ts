@@ -69,3 +69,9 @@ it("does not treat a phone number as an 805 job label", () => {
   const message = escalationText({ ...candidate, job_number: "805-555-1234" });
   expect(message).not.toContain("805-555-1234");
 });
+
+it("keeps Unicode whitespace out of otherwise valid quote labels", () => {
+  const message = escalationText({ ...candidate, job_number: "805-0\u2007574" });
+  expect(message).toMatch(/^[\x00-\x7f]+$/);
+  expect(message).not.toContain("805-0\u2007574");
+});
