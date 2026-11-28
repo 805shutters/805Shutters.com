@@ -62,7 +62,7 @@ it("preserves alphanumeric 805 numbers and links jobs without a quote to trackin
   expect(escalationText({ ...candidate, job_number: "805-K7Q" })).toContain("| 805-K7Q |");
   const message = escalationText({ ...candidate, quote_id: null, job_number: "805-JOB-a8e21b4f" });
   expect(message).toContain("| 805-JOB-a8e21b4f |");
-  expect(message).toContain("https://www.805shutters.com/crm/?view=tracking");
+  expect(message).toContain(`https://www.805shutters.com/crm/job/${candidate.job_id}`);
 });
 
 it("does not treat a phone number as an 805 job label", () => {

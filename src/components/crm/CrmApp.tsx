@@ -879,11 +879,13 @@ function CollapsiblePanel({
 
 export function CrmApp({
   initialTab = "tracking",
+  initialTrackingJobId,
   initialPaymentPerson = "ken",
   loginRedirectPath: loginRedirectPathOverride,
   mode = "full"
 }: {
   initialTab?: CrmTab;
+  initialTrackingJobId?: string;
   initialPaymentPerson?: CrmPaymentPerson;
   loginRedirectPath?: string;
   mode?: CrmAppMode;
@@ -929,7 +931,7 @@ export function CrmApp({
   const [dashboardRefreshError, setDashboardRefreshError] = useState<string | null>(null);
   const [activityRefreshError, setActivityRefreshError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<CrmTab>(() => (isKenMode ? "payoff" : initialTab === "bookkeeping" ? "tracking" : initialTab));
-  const [trackingDetailId, setTrackingDetailId] = useState<string | null>(null);
+  const [trackingDetailId, setTrackingDetailId] = useState<string | null>(initialTrackingJobId ? `job:${initialTrackingJobId}` : null);
   const [trackingQuickAction, setTrackingQuickAction] = useState<{ itemId: string; requestId: string; paymentType?: "deposit" | "balance"; kind: "contract" | "sold_date" | "payment" | "install" } | null>(null);
   const [activePaymentPerson, setActivePaymentPerson] = useState<CrmPaymentPerson>(initialPaymentPerson);
   const [loading, setLoading] = useState(true);
@@ -1429,7 +1431,7 @@ export function CrmApp({
     }
     if (initialTab === "calendar") { setUser(sessionResult); crmLoadedRef.current = true; return; }
     // The home screen needs active work, not the complete financial/activity history.
-    const activeOnly = !isKenMode && initialTab === "tracking" && !window.location.search;
+    const activeOnly = !isKenMode && !initialTrackingJobId && initialTab === "tracking" && !window.location.search;
     if (activeOnly) {
       const snapshot = await crmFetch<ActiveJobsSnapshot>(activeSession, "/api/crm/jobs?scope=active");
       setActiveJobsSnapshot(snapshot);

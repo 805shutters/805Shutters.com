@@ -27,6 +27,6 @@ export function escalationText(input: EscalationFields & { customer: string; job
     || /^805-(?:\d{1,4}|JOB-[a-f0-9]{8})$/i.test(input.job_number);
   const jobNumber = knownJobLabel && /^805-[a-zA-Z0-9-]+$/.test(input.job_number) && input.job_number.length <= 36 && !/\d{9}/.test(input.job_number)
     ? input.job_number : "805 job";
-  const url = input.quote_id ? `https://www.805shutters.com/crm/quote/${input.quote_id}` : "https://www.805shutters.com/crm/?view=tracking";
+  const url = input.quote_id ? `https://www.805shutters.com/crm/quote/${input.quote_id}` : `https://www.805shutters.com/crm/job/${input.job_id}`;
   return `805 REMINDER | ${customer} | ${jobNumber} | ${escalationReason(input.event_type)}, ${input.open_hours}h open\n${url}`;
 }
