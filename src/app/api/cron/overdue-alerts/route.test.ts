@@ -167,13 +167,11 @@ describe("overdue alerts cron route", () => {
     expect(ada.meta).toEqual({});
   });
 
-  it("schedules overdue alerts on a trailing-slash path and leaves stale quotes unchanged", () => {
+  it("keeps overdue alerts off the Vercel schedule and leaves stale quotes unchanged", () => {
     const config = JSON.parse(readFileSync("vercel.json", "utf8")) as {
       crons: Array<{ path: string; schedule: string }>;
     };
-    const overdue = config.crons.find((cron) => cron.path.includes("overdue-alerts"));
-    expect(overdue?.path.endsWith("/")).toBe(true);
-    expect(overdue).toEqual({ path: "/api/cron/overdue-alerts/", schedule: "13 17 * * *" });
+    expect(config.crons.find((cron) => cron.path.includes("overdue-alerts"))).toBeUndefined();
 
     const stale = config.crons.find((cron) => cron.path.includes("stale-quotes"));
     if (stale) expect(stale).toEqual({ path: "/api/cron/stale-quotes", schedule: "19 17 * * *" });
