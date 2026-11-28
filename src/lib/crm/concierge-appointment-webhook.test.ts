@@ -170,7 +170,7 @@ describe("concierge appointment delivery", () => {
     const eventId = draft().event_id || "";
     store.enqueue(eventId);
     store.enqueue(eventId);
-    const fetchImpl = vi.fn(async () => new Response("ok", { status: 204 }));
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
     const env = { CONCIERGE_MANAGER_WEBHOOK_URL: URL, CONCIERGE_MANAGER_WEBHOOK_SECRET: SECRET };
     await processConciergeAppointmentWebhooks({ env, store, fetchImpl, now: store.now });
     await processConciergeAppointmentWebhooks({ env, store, fetchImpl, now: store.now });
@@ -209,16 +209,18 @@ describe("concierge appointment delivery", () => {
     expect(reclaimed).toHaveLength(1);
     expect(reclaimed[0]?.attempts).toBe(2);
 
-    store.rows[0]!.attempts = CONCIERGE_MAX_ATTEMPTS;
-    store.rows[0]!.status = "leased";
-    store.rows[0]!.lease_token = reclaimed[0]!.lease_token;
+    store.rows[0]!.status = "retry";
+    store.rows[0]!.attempts = CONCIERGE_MAX_ATTEMPTS - 1;
+    store.rows[0]!.next_attempt_at = new Date(store.now.getTime() - 1000).toISOString();
+    store.rows[0]!.lease_token = null;
+    store.rows[0]!.lease_expires_at = null;
     await processConciergeAppointmentWebhooks({
       env,
       store,
       fetchImpl,
       now: store.now,
     });
-    expect(store.rows[0]?.status).toBe("failed");
+    expect(store.rows[0]).toMatchObject({ status: "failed", attempts: CONCIERGE_MAX_ATTEMPTS });
   });
 
   it("does nothing and logs once when the webhook env is missing", async () => {
