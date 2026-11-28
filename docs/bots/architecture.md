@@ -93,6 +93,12 @@ Writers reconcile an uncertain result through Fetch before retrying an effect.
 | Tools / permissions | Narrow read-only CRM query surface; no SQL supplied by callers, arbitrary tables, writes or customer contact fields. |
 | Failure mode | Missing job → `not_found`; ambiguous/mismatched identity → conflict; failed query → unavailable. Never report a query failure as not found or an empty record as success. |
 
+The normalized `job` group can include typed order/cost/shipment records, an
+installation mark and recorded official-link references; `payments` can include
+verified receipts. Those facts allow Writer to compare expected values during
+read-back. Optional omitted facts mean unavailable/not requested, not an empty
+list or proof of absence. A Writer must fail read-back if the required fact is absent.
+
 ### 3. CRM Writer
 
 | Property | Contract |

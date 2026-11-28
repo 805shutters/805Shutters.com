@@ -117,8 +117,20 @@ describe("805 bot bus contracts", () => {
     expect(BotMessageSchema.safeParse(msg("fetch_result", "fetch", "concierge", { status: "not_found" })).success).toBe(true);
     expect(BotMessageSchema.safeParse(msg("fetch_result", "fetch", "concierge", { status: "found", read_at: now, record: { quote: null } })).success).toBe(true);
   });
-  it.each([[], ["payments", "payments"], ["passwords"], ["customer_phone"]])("rejects unsafe Fetch fields %j", fields => {
+  it.each([[], ["payments", "payments"], ["passwords"], ["customer_phone"]].map(fields => ({ fields })))("rejects unsafe Fetch fields $fields", ({ fields }) => {
     expect(BotMessageSchema.safeParse(msg("fetch_request", "cfo", "fetch", { fields })).success).toBe(false);
+  });
+  it("carries typed job facts and payment receipts for Writer read-back", () => {
+    const record = {
+      job: { record_id: "job-1", orders: [{ record_id: "order-1", manufacturer_order_ref: "factory-1", ordered_at: now }],
+        costs: [{ record_id: "cost-1", cost: money }], shipments: [{ record_id: "shipment-1", shipment_ref: "tracking-1", shipped_at: now }],
+        installation: { record_id: "install-1", installed_at: now },
+        payment_links: [{ record_id: "reference-1", request_id: "request-1", crm_link_record_id: "official-link-1" }] },
+      payments: { ledger_record_id: "ledger-1", as_of: now, amount_due: money, deposit_received: true, balance_paid: false,
+        receipts: [{ record_id: "receipt-1", ledger_record_id: "ledger-1", payment: money, received_at: now }] },
+    };
+    expect(BotMessageSchema.safeParse(msg("fetch_result", "fetch", "crm_writer", { status: "found", read_at: now, record })).success).toBe(true);
+    expect(BotMessageSchema.safeParse(msg("fetch_result", "fetch", "crm_writer", { status: "found", read_at: now, record: { payments: { ...record.payments, balance_paid: true } } })).success).toBe(false);
   });
   it.each(["empty", "error", "timeout"])("represents %s specialist failures with a staff alert", reason => {
     const result = { status: reason, ...(reason === "error" ? { detail: "Unavailable" } : {}) };

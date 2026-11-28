@@ -46,12 +46,20 @@ const Fields = z.array(z.enum(["job", "stage", "quote", "payments"])).min(1).max
   .refine(fields => new Set(fields).size === fields.length, "Duplicate fields");
 
 export const FetchRecordSchema = z.strictObject({
-  job: z.strictObject({ record_id: Id }).optional(),
+  job: z.strictObject({
+    record_id: Id,
+    orders: z.array(z.strictObject({ record_id: Id, manufacturer_order_ref: Id, ordered_at: Instant })).optional(),
+    costs: z.array(z.strictObject({ record_id: Id, cost: Money })).optional(),
+    shipments: z.array(z.strictObject({ record_id: Id, shipment_ref: Id, shipped_at: Instant })).optional(),
+    installation: z.strictObject({ record_id: Id, installed_at: Instant }).nullable().optional(),
+    payment_links: z.array(z.strictObject({ record_id: Id, request_id: Id, crm_link_record_id: Id })).optional(),
+  }).optional(),
   stage: z.strictObject({ name: StageSchema, entered_at: Instant }).optional(),
   quote: z.strictObject({ record_id: Id, status: z.enum(["draft", "sent", "sold"]) }).nullable().optional(),
   payments: z.strictObject({
     ledger_record_id: Id, as_of: Instant, amount_due: Money,
     deposit_received: z.boolean(), balance_paid: z.boolean(),
+    receipts: z.array(z.strictObject({ record_id: Id, ledger_record_id: Id, payment: AmountDue, received_at: Instant })).optional(),
   }).refine(value => !value.balance_paid || value.amount_due.amount_cents === 0,
     "A paid balance cannot have an amount due").optional(),
 }).refine(record => Object.keys(record).length > 0, "Empty records are not successful reads");
