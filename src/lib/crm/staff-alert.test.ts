@@ -468,7 +468,9 @@ describe("staff alert migration", () => {
     const file = "20261128223000_crm_staff_alerts.sql";
     expect(names.includes(file)).toBe(true);
     for (const name of names) {
-      if (name !== file) expect(file > name).toBe(true);
+      if (name > file) {
+        expect(readFileSync(`supabase/migrations/${name}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
+      }
     }
     const sql = readFileSync(`supabase/migrations/${file}`, "utf8").toLowerCase();
     expect(sql).toContain("create table public.crm_staff_alerts");

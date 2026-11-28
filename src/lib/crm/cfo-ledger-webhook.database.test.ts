@@ -275,8 +275,13 @@ afterAll(() => db.close());
 it("keeps the migration additive and free of urls, secrets, and CRM writes", async () => {
   const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
   expect(names).toContain(migrationName);
-  expect(names.at(-1)).toBe(signatureMigrationName);
+  expect(names).toContain(signatureMigrationName);
   expect(signatureMigrationName > migrationName).toBe(true);
+  for (const name of names) {
+    if (name > signatureMigrationName) {
+      expect(readFileSync(`supabase/migrations/${name}`, "utf8").toLowerCase()).not.toContain("cfo_ledger");
+    }
+  }
   expect(signatureMigrationName > "20261128200000_crm_bank_credits.sql").toBe(true);
   const signatureExecutable = signatureMigration.replace(/--.*$/gm, "");
   expect(signatureExecutable).toContain("v_body := p_payload::text");
