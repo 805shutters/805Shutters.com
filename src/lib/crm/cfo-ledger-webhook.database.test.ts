@@ -276,8 +276,14 @@ it("keeps the migration additive and free of urls, secrets, and CRM writes", asy
   const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
   expect(names).toContain(migrationName);
   expect(names).toContain(signatureMigrationName);
-  expect(names.at(-1)).toBe("20261129003000_crm_concierge_appointment_webhook.sql");
+  expect(names).toContain("20261129003000_crm_concierge_appointment_webhook.sql");
+  expect(names.at(-1)).toBe("20261129010000_crm_email_intake.sql");
   expect(signatureMigrationName > migrationName).toBe(true);
+  for (const name of names) {
+    if (name > signatureMigrationName) {
+      expect(readFileSync(`supabase/migrations/${name}`, "utf8").toLowerCase()).not.toContain("cfo_ledger");
+    }
+  }
   expect(signatureMigrationName > "20261128200000_crm_bank_credits.sql").toBe(true);
   const signatureExecutable = signatureMigration.replace(/--.*$/gm, "");
   expect(signatureExecutable).toContain("v_body := p_payload::text");
