@@ -192,8 +192,10 @@ amount, note, and created-by metadata.
 ## Installation email puller
 
 MTS installation invoices and completed service reports should be sent to `805shutters@gmail.com`. The CRM can
-pull that mailbox from the Bookkeeping tab or through the Vercel cron route at
-`/api/cron/installation-invoices`.
+pull that mailbox from the Bookkeeping tab. The route handler at
+`/api/cron/installation-invoices` remains in place.
+
+The hourly Vercel cron for `/api/cron/installation-invoices/` (`7 * * * *`) is retired. 805 Financial owns installation-invoice intake through the 805 CRM Writer.
 
 The puller:
 
