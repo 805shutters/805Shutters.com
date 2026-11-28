@@ -335,7 +335,7 @@ it("reads an existing quote number and never writes a quote table", async () => 
 });
 
 it("keeps the concierge migration additive and free of quote writes", () => {
-  const sql = readFileSync("supabase/migrations/20261128233000_crm_concierge_appointment_webhook.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261128220000_crm_concierge_appointment_webhook.sql", "utf8");
   expect(sql).toContain("on conflict (event_id) do nothing");
   expect(sql).toContain("crm_concierge_enqueue_skipped");
   expect(sql).toContain("force row level security");

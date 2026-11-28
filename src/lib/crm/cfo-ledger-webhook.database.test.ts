@@ -276,7 +276,7 @@ it("keeps the migration additive and free of urls, secrets, and CRM writes", asy
   const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
   expect(names).toContain(migrationName);
   expect(names).toContain(signatureMigrationName);
-  expect(names.at(-1)).toBe("20261128233000_crm_concierge_appointment_webhook.sql");
+  expect(names.at(-1)).toBe("20261128223000_crm_staff_alerts.sql");
   expect(signatureMigrationName > migrationName).toBe(true);
   expect(signatureMigrationName > "20261128200000_crm_bank_credits.sql").toBe(true);
   const signatureExecutable = signatureMigration.replace(/--.*$/gm, "");

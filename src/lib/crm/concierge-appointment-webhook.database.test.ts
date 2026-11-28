@@ -3,7 +3,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 const db = new PGlite();
-const migration = readFileSync("supabase/migrations/20261128233000_crm_concierge_appointment_webhook.sql", "utf8");
+const migration = readFileSync("supabase/migrations/20261128220000_crm_concierge_appointment_webhook.sql", "utf8");
 
 const JOB = "10000000-0000-4000-8000-000000000001";
 const QUOTE = "10000000-0000-4000-8000-000000000002";
