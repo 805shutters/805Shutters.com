@@ -50,7 +50,12 @@ function request(body: unknown, token?: string, url = "https://www.805shutters.c
 
 function createMemoryStore(now: () => Date): StaffAlertStore & { rows: StaffAlertRecord[] } {
   const rows: StaffAlertRecord[] = [];
-  const clone = (row: StaffAlertRecord): StaffAlertRecord => ({ ...row, missing: [...row.missing], twilio_sids: [...row.twilio_sids] });
+  const clone = (row: StaffAlertRecord): StaffAlertRecord => ({
+    ...row,
+    missing: [...row.missing],
+    twilio_sids: [...row.twilio_sids],
+    recipient_phones: [...row.recipient_phones],
+  });
   return {
     rows,
     async findRecent(dedupeKey, sinceIso) {
@@ -59,7 +64,14 @@ function createMemoryStore(now: () => Date): StaffAlertStore & { rows: StaffAler
       return found ? clone(found) : null;
     },
     async insert(row: NewStaffAlert) {
-      const saved: StaffAlertRecord = { ...row, id: randomUUID(), created_at: now().toISOString(), missing: [...row.missing], twilio_sids: [...row.twilio_sids] };
+      const saved: StaffAlertRecord = {
+        ...row,
+        id: randomUUID(),
+        created_at: now().toISOString(),
+        missing: [...row.missing],
+        twilio_sids: [...row.twilio_sids],
+        recipient_phones: [...row.recipient_phones],
+      };
       rows.push(saved);
       return clone(saved);
     },
@@ -84,6 +96,29 @@ function createMemoryStore(now: () => Date): StaffAlertStore & { rows: StaffAler
       row.sent_at = patch.sent_at;
       row.twilio_sids = [...patch.twilio_sids];
       row.error = patch.error;
+      if (patch.recipient_phones) row.recipient_phones = [...patch.recipient_phones];
+      return true;
+    },
+    async findByReplyCode(code, phone) {
+      const found = rows.find((row) => row.reply_code === code && row.status === "sent" && row.recipient_phones.includes(phone));
+      return found ? clone(found) : null;
+    },
+    async findLatestOpenCustomerEmail(phone, sinceIso) {
+      const since = Date.parse(sinceIso);
+      const found = rows.find((row) =>
+        row.event_type === "customer_email"
+        && row.status === "sent"
+        && !row.answered_at
+        && !!row.sent_at
+        && Date.parse(row.sent_at) >= since
+        && row.recipient_phones.includes(phone));
+      return found ? clone(found) : null;
+    },
+    async markAnswered(id, answeredBy, answeredAt) {
+      const row = rows.find((item) => item.id === id && !item.answered_at);
+      if (!row) return false;
+      row.answered_at = answeredAt;
+      row.answered_by = answeredBy;
       return true;
     },
   };
@@ -462,14 +497,140 @@ describe("held staff alert cron", () => {
   });
 });
 
+describe("customer email staff alerts", () => {
+  const emailBody = {
+    ...alertBody,
+    event_type: "customer_email",
+    email_message_id: "<customer-1@mail.example>",
+    email_thread_id: "thread-1",
+    from_address: "Ada.Lovelace@Example.com",
+    summary: "The shutter color looks wrong.",
+    email_subject: "Shutter color",
+  };
+  const emailText = "805 CUSTOMER EMAIL | Ada Lovelace | 805-100 | They need a response. The shutter color looks wrong. Reply to this text to answer them. Code: K7Q2";
+
+  it("texts Mike and Jessica without the customer address and stores the reply fields", async () => {
+    const { deps, store } = harness();
+    deps.replyCode = () => "K7Q2";
+    const fetch = twilioOk();
+    const response = await handleStaffAlert(request(emailBody, TOKEN), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "sent" });
+    expect(store.rows[0]).toMatchObject({
+      event_type: "customer_email",
+      from_address: "ada.lovelace@example.com",
+      email_message_id: "<customer-1@mail.example>",
+      email_thread_id: "thread-1",
+      summary: "The shutter color looks wrong.",
+      reply_code: "K7Q2",
+      email_subject: "Shutter color",
+      recipient_phones: [MIKE, JESSICA],
+    });
+    for (const call of fetch.mock.calls) {
+      const sms = new URLSearchParams(call[1].body).get("Body") || "";
+      expect(sms).toBe(emailText);
+      expect(sms.toLowerCase()).not.toContain("ada.lovelace@example.com");
+      expect(sms).not.toContain("@");
+    }
+  });
+
+  it("keeps the address out of the text when the summary or customer name contains it", async () => {
+    const { deps, store } = harness();
+    deps.replyCode = () => "K7Q2";
+    const fetch = twilioOk();
+    const response = await handleStaffAlert(request({
+      ...emailBody,
+      customer: "Ada.Lovelace@Example.com",
+      summary: "Please write Ada.Lovelace@Example.com about the color.",
+    }, TOKEN), deps);
+    expect(response.status).toBe(200);
+    const sms = new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body") || "";
+    expect(sms.toLowerCase()).not.toContain("ada.lovelace@example.com");
+    expect(sms).toContain("Code: K7Q2");
+    expect(sms).toContain("Please write");
+    expect(store.rows[0]?.from_address).toBe("ada.lovelace@example.com");
+    expect(store.rows[0]?.summary?.toLowerCase()).not.toContain("ada.lovelace@example.com");
+  });
+
+  it("truncates a summary to 600 code points without splitting an emoji", async () => {
+    const { deps, store } = harness();
+    deps.replyCode = () => "K7Q2";
+    const fetch = twilioOk();
+    const emoji = "😀";
+    const summary = `${"a".repeat(599)}${emoji}Z`;
+    const response = await handleStaffAlert(request({ ...emailBody, summary }, TOKEN), deps);
+    expect(response.status).toBe(200);
+    expect(Array.from(store.rows[0]?.summary || "")).toHaveLength(600);
+    expect(store.rows[0]?.summary?.endsWith(emoji)).toBe(true);
+    expect(store.rows[0]?.summary).not.toContain("Z");
+    const sms = new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body") || "";
+    expect(sms).toContain(emoji);
+    expect(sms).not.toContain(`${emoji}Z`);
+    expect(sms.toLowerCase()).not.toContain("ada.lovelace@example.com");
+  });
+
+  it("holds a customer email during quiet hours and sends the same reply code at 7:00 AM", async () => {
+    const { deps, store, clock } = harness("2026-01-16T04:00:00.000Z");
+    deps.replyCode = () => "K7Q2";
+    const fetch = twilioOk();
+    const held = await handleStaffAlert(request(emailBody, TOKEN), deps);
+    expect(await held.json()).toMatchObject({ status: "held", deliver_at: "2026-01-16T15:00:00.000Z" });
+    expect(store.rows[0]?.reply_code).toBe("K7Q2");
+    expect(fetch).not.toHaveBeenCalled();
+    clock.now = new Date("2026-01-16T15:00:00.000Z");
+    const delivered = await deliverHeldStaffAlerts(deps);
+    expect(await delivered.json()).toEqual({ status: "ok", delivered: 1, failed: 0 });
+    const sms = new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body") || "";
+    expect(sms).toBe(emailText);
+    expect(sms.toLowerCase()).not.toContain("ada.lovelace@example.com");
+    expect(store.rows[0]?.recipient_phones).toEqual([MIKE, JESSICA]);
+  });
+
+  it("dedupes the same customer email and still sends a different message", async () => {
+    const { deps, store } = harness();
+    deps.replyCode = () => "K7Q2";
+    const fetch = twilioOk();
+    const first = await handleStaffAlert(request(emailBody, TOKEN), deps);
+    expect(first.status).toBe(200);
+    const duplicate = await handleStaffAlert(request({ ...emailBody, summary: "A second wording of the same email." }, TOKEN), deps);
+    expect(await duplicate.json()).toMatchObject({ status: "deduped" });
+    const other = await handleStaffAlert(request({ ...emailBody, email_message_id: "<customer-2@mail.example>" }, TOKEN), deps);
+    expect(await other.json()).toMatchObject({ status: "sent" });
+    expect(store.rows.map((row) => row.status)).toEqual(["sent", "deduped", "sent"]);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("requires the customer email fields", async () => {
+    const { deps, store } = harness();
+    const missingId = await handleStaffAlert(request({ ...emailBody, email_message_id: " " }, TOKEN), deps);
+    expect(await missingId.json()).toEqual({ error: "email_message_id is required." });
+    const badAddress = await handleStaffAlert(request({ ...emailBody, from_address: "not-an-email" }, TOKEN), deps);
+    expect(await badAddress.json()).toEqual({ error: "from_address must be an email address." });
+    const missingSummary = await handleStaffAlert(request({ ...emailBody, summary: "   " }, TOKEN), deps);
+    expect(await missingSummary.json()).toEqual({ error: "summary is required." });
+    expect(store.rows).toEqual([]);
+  });
+});
+
 describe("staff alert migration", () => {
-  it("adds crm_staff_alerts after every existing migration and does not alter other tables", () => {
+  it("adds crm_staff_alerts after every older migration and does not alter other tables", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql"));
     const file = "20261128223000_crm_staff_alerts.sql";
+    const customerEmail = "20261129000100_crm_staff_alert_customer_email.sql";
     expect(names.includes(file)).toBe(true);
+    expect(names.includes(customerEmail)).toBe(true);
     for (const name of names) {
-      if (name !== file) expect(file > name).toBe(true);
+      if (name !== file && name !== customerEmail) expect(file > name).toBe(true);
     }
+    expect(customerEmail > file).toBe(true);
+    const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
+    expect(added).toContain("add column email_message_id");
+    expect(added).toContain("add column from_address");
+    expect(added).toContain("create table public.crm_staff_alert_replies");
+    expect(added).not.toMatch(/\bdrop\b/);
+    expect(added).not.toContain("alter table public.crm_quotes");
+    expect(added).not.toContain("alter table public.crm_jobs");
+    expect(added).not.toContain("references public.");
     const sql = readFileSync(`supabase/migrations/${file}`, "utf8").toLowerCase();
     expect(sql).toContain("create table public.crm_staff_alerts");
     expect(sql).toContain("enable row level security");

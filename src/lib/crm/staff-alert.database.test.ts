@@ -18,6 +18,7 @@ beforeAll(async () => {
     $$;
   `);
   await db.exec(readFileSync("supabase/migrations/20261128223000_crm_staff_alerts.sql", "utf8"));
+  await db.exec(readFileSync("supabase/migrations/20261129000100_crm_staff_alert_customer_email.sql", "utf8"));
 });
 
 afterAll(() => db.close());
@@ -82,4 +83,50 @@ it("keeps the table service-role only with forced row level security", async () 
     rls: true,
     forced: true,
   }]);
+});
+
+it("stores customer-email fields without requiring them on other alerts", async () => {
+  await db.exec(`
+    insert into public.crm_staff_alerts
+      (status, customer, job_number, missing, from_bot, event_type, dedupe_key, sent_at, twilio_sids,
+       email_message_id, email_thread_id, from_address, summary, reply_code, recipient_phones, email_subject)
+    values
+      ('sent', 'Ada', '805-300', array['response'], 'mail-bot', 'customer_email', 'email-key', now(), array['SM1'],
+       '<customer-1@mail.example>', 'thread-1', 'ada@example.com', 'The color is wrong', 'K7Q2', array['+18055550101'], 'Shutter color');
+  `);
+  const saved = await db.query<{ from_address: string; reply_code: string; summary: string }>(
+    "select from_address, reply_code, summary from crm_staff_alerts where dedupe_key = 'email-key'",
+  );
+  expect(saved.rows).toEqual([{ from_address: "ada@example.com", reply_code: "K7Q2", summary: "The color is wrong" }]);
+  await expect(db.exec(`
+    insert into public.crm_staff_alerts
+      (status, customer, job_number, missing, from_bot, event_type, dedupe_key, sent_at, twilio_sids)
+    values
+      ('sent', 'Ada', '805-301', array['response'], 'mail-bot', 'customer_email', 'email-missing', now(), array['SM2']);
+  `)).rejects.toThrow(/crm_staff_alerts_customer_email_shape/);
+});
+
+it("keeps staff SMS replies service-role only and idempotent on the Twilio sid", async () => {
+  await db.exec(`
+    insert into public.crm_staff_alert_replies
+      (twilio_message_sid, from_phone, reply_text, status, outcome)
+    values
+      ('SM-reply-1', '+18055550101', 'Thursday works', 'sent', 'Sent to Ada');
+  `);
+  await expect(db.exec(`
+    insert into public.crm_staff_alert_replies
+      (twilio_message_sid, from_phone, reply_text, status, outcome)
+    values
+      ('SM-reply-1', '+18055550101', 'Thursday works again', 'pending', '');
+  `)).rejects.toThrow(/crm_staff_alert_replies_sid_key|duplicate key/);
+  const access = await db.query<{ anon_read: boolean; service_insert: boolean; rls: boolean; forced: boolean }>(`
+    select
+      has_table_privilege('anon', 'public.crm_staff_alert_replies', 'select') as anon_read,
+      has_table_privilege('service_role', 'public.crm_staff_alert_replies', 'insert') as service_insert,
+      relrowsecurity as rls,
+      relforcerowsecurity as forced
+    from pg_class
+    where oid = 'public.crm_staff_alert_replies'::regclass
+  `);
+  expect(access.rows).toEqual([{ anon_read: false, service_insert: true, rls: true, forced: true }]);
 });
