@@ -5,6 +5,11 @@ import { orderCogsAlreadyApplied, orderCogsNaturalKey } from "@/lib/crm/order-co
 import { advanceJobStatus, jobStatusForQuote } from "@/lib/quote/lifecycle";
 import { isLegacyQuoteId, isNewFormatQuoteId, normalizeQuoteId } from "@/lib/crm/quote-id";
 import { crmJobStatuses, type CrmJobStatus, type CrmQuoteStatus } from "@/lib/crm/types";
+import { CrmAuthError } from "@/lib/crm/auth";
+import { IntakeError } from "@/lib/crm/email-intake/errors";
+import { recordInstallationInvoice } from "@/lib/crm/email-intake/install-invoice";
+import { recordPayment } from "@/lib/crm/email-intake/payment";
+import { parseInstallInvoice, parsePayment } from "@/lib/crm/email-intake/schema";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
 export const EMAIL_INTAKE_TYPES = [
@@ -16,6 +21,8 @@ export const EMAIL_INTAKE_TYPES = [
   "CONTRACT_COPY",
   "MEASURE_DOC",
   "CUSTOMER_EMAIL",
+  "INSTALL_INVOICE",
+  "PAYMENT",
 ] as const;
 
 export type EmailIntakeType = (typeof EMAIL_INTAKE_TYPES)[number];
@@ -127,6 +134,8 @@ export type EmailIntakeDeps = {
   now: () => Date;
   env: Env;
   store: EmailIntakeStore | null;
+  /** Service-role client used by INSTALL_INVOICE and PAYMENT. Other types do not read it. */
+  client?: SupabaseClient | null;
 };
 
 type IntakeDates = {
@@ -150,6 +159,9 @@ export type EmailIntakeInput = {
   summary: string | null;
   dryRun: boolean;
   dates: IntakeDates;
+  idempotencyKey: string | null;
+  invoice: Record<string, unknown> | null;
+  payment: Record<string, unknown> | null;
 };
 
 type Outcome = {
@@ -217,7 +229,7 @@ function parseTimestamp(value: string) {
   return new Date(parsed).toISOString();
 }
 
-export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailIntakeInput } | { ok: false; error: string } {
+export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailIntakeInput } | { ok: false; error: string; status?: number } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "A JSON object is required." };
   const record = body as Record<string, unknown>;
   const messageId = text(record.message_id, 200);
@@ -312,6 +324,19 @@ export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailInt
     if (!threadId) return { ok: false, error: "thread_id is required." };
     if (!summary) return { ok: false, error: "summary is required." };
   }
+  const financial = type === "INSTALL_INVOICE" || type === "PAYMENT";
+  if (financial && !jobNumber && !quoteId) {
+    return { ok: false, status: 422, error: "job_number or quote_id is required." };
+  }
+  if (type === "INSTALL_INVOICE" || type === "PAYMENT") {
+    try {
+      if (type === "INSTALL_INVOICE") parseInstallInvoice(body);
+      else parsePayment(body);
+    } catch (error) {
+      const message = error instanceof IntakeError ? error.message : "Email intake payload is invalid.";
+      return { ok: false, status: 422, error: message };
+    }
+  }
   return {
     ok: true,
     value: {
@@ -328,6 +353,9 @@ export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailInt
       summary,
       dryRun: record.dry_run === true,
       dates,
+      idempotencyKey: text(record.idempotency_key, 200),
+      invoice: type === "INSTALL_INVOICE" && record.invoice && typeof record.invoice === "object" ? record.invoice as Record<string, unknown> : null,
+      payment: type === "PAYMENT" && record.payment && typeof record.payment === "object" ? record.payment as Record<string, unknown> : null,
     },
   };
 }
@@ -761,17 +789,83 @@ async function remember(
       thread_id: input.threadId,
       dates: input.dates,
       dry_run: input.dryRun,
+      idempotency_key: input.idempotencyKey,
+      invoice: input.invoice,
+      payment: input.payment,
     },
   });
   return saved;
 }
 
 export function defaultEmailIntakeDeps(): EmailIntakeDeps {
+  const client = getSupabaseServiceClient();
   return {
     now: () => new Date(),
     env: process.env,
-    store: createSupabaseEmailIntakeStore(getSupabaseServiceClient()),
+    store: createSupabaseEmailIntakeStore(client),
+    client,
   };
+}
+
+async function finishFinancialIntake(
+  deps: EmailIntakeDeps,
+  store: EmailIntakeStore,
+  input: EmailIntakeInput,
+  job: IntakeJob,
+  payload: unknown,
+) {
+  if (!deps.client) return jsonError(503, "Email intake log is unavailable.");
+  const target = {
+    quoteId: job.quoteId,
+    jobId: job.jobId,
+    quoteNumber: job.quoteNumber,
+    quoteStatus: job.quoteStatus,
+    customerName: job.customerName,
+    quoteTotal: job.quoteTotal,
+    materialsCost: job.materialsCost,
+    soldAt: job.soldAt,
+  };
+  try {
+    const recorded = input.type === "INSTALL_INVOICE"
+      ? await recordInstallationInvoice(deps.client, payload, target)
+      : await recordPayment(deps.client, payload, target);
+    const body = {
+      ...recorded,
+      message_id: input.messageId,
+      applied: input.dryRun ? false : !recorded.reused,
+    };
+    if (input.dryRun) return NextResponse.json(body);
+    try {
+      const saved = await remember(store, input, job, 200, body.applied, body);
+      if (!saved.inserted) return NextResponse.json(saved.existing.result, { status: 409 });
+    } catch (error) {
+      console.warn("[email-intake] log insert failed", error instanceof Error ? error.name : "Error");
+      return jsonError(503, "Email intake log is unavailable.");
+    }
+    return NextResponse.json(body);
+  } catch (error) {
+    const status = error instanceof IntakeError
+      ? error.status
+      : error instanceof CrmAuthError
+        ? (error.status === 400 ? 422 : error.status)
+        : 503;
+    if (status !== 409 && status !== 422) {
+      console.warn("[email-intake] write failed", error instanceof Error ? error.name : "Error");
+      return jsonError(503, "Email intake could not be saved.");
+    }
+    const message = error instanceof Error && error.message ? error.message : "Email intake failed.";
+    const body = { error: message, reason: message };
+    if (!input.dryRun) {
+      try {
+        const saved = await remember(store, input, job, status, false, body);
+        if (!saved.inserted) return NextResponse.json(saved.existing.result, { status: 409 });
+      } catch (logError) {
+        console.warn("[email-intake] log insert failed", logError instanceof Error ? logError.name : "Error");
+        return jsonError(503, "Email intake log is unavailable.");
+      }
+    }
+    return NextResponse.json(body, { status });
+  }
 }
 
 export async function handleEmailIntake(request: NextRequest, deps: EmailIntakeDeps = defaultEmailIntakeDeps()) {
@@ -786,7 +880,9 @@ export async function handleEmailIntake(request: NextRequest, deps: EmailIntakeD
     return jsonError(400, "A JSON object is required.");
   }
   const parsed = parseEmailIntakeBody(payload);
-  if (!parsed.ok) return jsonError(400, parsed.error);
+  const rawType = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as { type?: unknown }).type : null;
+  const financialRequest = rawType === "INSTALL_INVOICE" || rawType === "PAYMENT";
+  if (!parsed.ok) return jsonError(parsed.status ?? (financialRequest ? 422 : 400), parsed.error);
   const input = parsed.value;
   if (!deps.store) return jsonError(503, "Email intake log is unavailable.");
   const store = deps.store;
@@ -841,6 +937,10 @@ export async function handleEmailIntake(request: NextRequest, deps: EmailIntakeD
       }
     }
     return NextResponse.json(matchBody, { status: matchStatus });
+  }
+
+  if (input.type === "INSTALL_INVOICE" || input.type === "PAYMENT") {
+    return finishFinancialIntake(deps, store, input, job, payload);
   }
 
   const outcome = planEmailIntake(job, input, deps.now().toISOString());
