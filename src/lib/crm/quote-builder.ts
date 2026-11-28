@@ -900,11 +900,41 @@ export async function advanceQuoteStatus(
  * A freshly created quote is a lightweight DRAFT with NO bookkeeping entry and
  * does NOT change the job status (an empty draft leaves the job "scheduled").
  */
+function missingConciergeDraftRpc(error: { code?: string; message?: string } | null) {
+  if (!error) return false;
+  const message = error.message || "";
+  return error.code === "PGRST202"
+    || error.code === "42883"
+    || (/crm_concierge_ensure_job_draft/i.test(message) && /does not exist|could not find|schema cache/i.test(message));
+}
+
 export async function createQuoteForJob(
   supabase: CrmSupabaseClient,
   jobId: string,
   actor: CrmActor,
 ): Promise<{ quoteId: string; created: boolean }> {
+  const reserved = await supabase.rpc("crm_concierge_ensure_job_draft", {
+    p_job_id: jobId,
+    p_source: "crm_quote",
+    p_actor_email: actor.email,
+  });
+  if (!reserved.error) {
+    const draft = reserved.data as { quote_id?: string | null; created?: boolean } | null;
+    if (!draft?.quote_id) throw new CrmAuthError(502, "Quote could not be created for this job.");
+    if (draft.created) {
+      await recordCrmActivity(supabase, actor, {
+        entityType: "quote",
+        entityId: draft.quote_id,
+        action: "create_for_job",
+        metadata: { jobId },
+      });
+    }
+    return { quoteId: draft.quote_id, created: Boolean(draft.created) };
+  }
+  if (!missingConciergeDraftRpc(reserved.error)) {
+    throw new CrmAuthError(502, "Quote could not be created for this job.");
+  }
+
   const { data: rows, error: findError } = await supabase
     .from("crm_quotes")
     .select("id, status")

@@ -35,6 +35,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/concierge-appointments/",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/installer-delivery/",
       "schedule": "*/3 * * * *"
     },

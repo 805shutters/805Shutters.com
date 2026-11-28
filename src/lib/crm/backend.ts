@@ -51,6 +51,7 @@ import { isMikePaymentAdminEmail } from "@/lib/crm/allowed-users";
 import { sendAppointmentConfirmation } from "@/lib/booking/confirmation-message";
 import { isBookingDeliveryEnabled } from "@/lib/booking/delivery-config";
 import { sendCalendarAssignmentSms } from "@/lib/crm/calendar-notifications";
+import { scheduleConciergeAppointmentNotification } from "@/lib/crm/concierge-appointment-webhook";
 import { calendarQuoteStatus } from "@/lib/crm/calendar-event-sales";
 import { loadSentDeliveryQuoteIds } from "@/lib/crm/sent-quote-deliveries";
 import {
@@ -2717,6 +2718,12 @@ export async function createCrmCalendarEvent(
     p_actor_email: actor.email,
   });
   if (error) throw new CrmAuthError(502, "Appointment could not be saved. Please try again.");
+
+  scheduleConciergeAppointmentNotification({
+    id: typeof data?.id === "string" ? data.id : "",
+    event_type: typeof data?.event_type === "string" ? data.event_type : eventType,
+    status: typeof data?.status === "string" ? data.status : record.status,
+  });
 
   if (payload.job_id && !isReturnVisit) {
     const { data: job } = await supabase

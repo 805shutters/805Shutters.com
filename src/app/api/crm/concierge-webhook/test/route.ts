@@ -1,0 +1,26 @@
+import { NextRequest, NextResponse } from "next/server";
+import { buildConciergeTestPayload, postConciergeWebhook } from "@/lib/crm/concierge-appointment-webhook";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/** Signed test POST only. No calendar row, quote, or 805 quote ID is written. */
+export async function POST(request: NextRequest) {
+  if (
+    !process.env.CRON_SECRET ||
+    request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`
+  ) {
+    return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+  }
+  const payload = buildConciergeTestPayload();
+  try {
+    const result = await postConciergeWebhook({ payload });
+    if (result.skipped) {
+      return NextResponse.json({ test: true, skipped: "unconfigured" }, { status: 503 });
+    }
+    return NextResponse.json({ test: true, status: result.status }, { status: result.status });
+  } catch {
+    console.error("[concierge] appointment webhook test failed");
+    return NextResponse.json({ test: true, message: "Concierge webhook test failed" }, { status: 502 });
+  }
+}
