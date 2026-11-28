@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildConciergeTestPayload, postConciergeWebhook } from "@/lib/crm/concierge-appointment-webhook";
+import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** Signed test POST only. No calendar row, quote, or 805 quote ID is written. */
 export async function POST(request: NextRequest) {
+  const quoterDenied = quoterServiceGuard(request);
+  if (quoterDenied) return quoterDenied;
   if (
     !process.env.CRON_SECRET ||
     request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`
