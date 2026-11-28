@@ -176,7 +176,7 @@ describe("concierge appointment delivery", () => {
     await processConciergeAppointmentWebhooks({ env, store, fetchImpl, now: store.now });
     expect(store.rows).toHaveLength(1);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(URL);
     const body = String(init.body);
     const digest = createHmac("sha256", SECRET).update(body).digest("hex");
@@ -289,7 +289,7 @@ it("reuses the reserved draft instead of allocating a second 805 ID", async () =
     expect(args).toMatchObject({ p_job_id: "job-1", p_source: "crm_quote" });
     return { data: { quote_id: "quote-1", created: false, job_number: "805-K7M" }, error: null };
   });
-  const result = await createQuoteForJob({ rpc } as never, "job-1", { email: "805@805shutters.com", userId: null });
+  const result = await createQuoteForJob({ rpc } as never, "job-1", { email: "805@805shutters.com" });
   expect(result).toEqual({ quoteId: "quote-1", created: false });
   expect(rpc).toHaveBeenCalledTimes(1);
 });
