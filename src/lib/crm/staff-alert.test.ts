@@ -617,12 +617,15 @@ describe("staff alert migration", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql"));
     const file = "20261128223000_crm_staff_alerts.sql";
     const customerEmail = "20261129000100_crm_staff_alert_customer_email.sql";
+    const concierge = "20261129003000_crm_concierge_appointment_webhook.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
+    expect(names.includes(concierge)).toBe(true);
     for (const name of names) {
-      if (name !== file && name !== customerEmail) expect(file > name).toBe(true);
+      if (name !== file && name !== customerEmail && name !== concierge) expect(file > name).toBe(true);
     }
     expect(customerEmail > file).toBe(true);
+    expect(concierge > customerEmail).toBe(true);
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");
     expect(added).toContain("add column from_address");
