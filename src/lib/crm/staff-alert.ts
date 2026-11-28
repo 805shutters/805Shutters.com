@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readAgentStaffSmsConfig } from "@/lib/notify/agent-staff-sms";
@@ -14,6 +14,10 @@ const SIGNING_TOKENS = new Set(["signed", "signing", "signature"]);
 const PAYMENT_TOKENS = new Set(["payment", "payments", "paid", "deposit"]);
 const DEDUPE_STATUSES = ["sent", "held"] as const;
 export const STAFF_ALERT_CLAIM_LEASE_MS = 15 * 60 * 1000;
+export const CUSTOMER_EMAIL_EVENT = "customer_email";
+export const CUSTOMER_EMAIL_SUMMARY_LIMIT = 600;
+export const CUSTOMER_EMAIL_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const REPLY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export type StaffAlertStatus = "sent" | "held" | "deduped" | "rejected" | "failed";
 
@@ -33,6 +37,15 @@ export type StaffAlertRecord = {
   claim_token: string | null;
   claimed_at: string | null;
   lease_until: string | null;
+  email_message_id: string | null;
+  email_thread_id: string | null;
+  from_address: string | null;
+  summary: string | null;
+  reply_code: string | null;
+  recipient_phones: string[];
+  email_subject: string | null;
+  answered_at: string | null;
+  answered_by: string | null;
   created_at: string;
 };
 
@@ -45,8 +58,17 @@ export type StaffAlertStore = {
   finish(
     id: string,
     claimToken: string,
-    patch: { status: "sent" | "failed"; sent_at: string | null; twilio_sids: string[]; error: string | null },
+    patch: {
+      status: "sent" | "failed";
+      sent_at: string | null;
+      twilio_sids: string[];
+      error: string | null;
+      recipient_phones?: string[];
+    },
   ): Promise<boolean>;
+  findByReplyCode(code: string, phone: string): Promise<StaffAlertRecord | null>;
+  findLatestOpenCustomerEmail(phone: string, sinceIso: string): Promise<StaffAlertRecord | null>;
+  markAnswered(id: string, answeredBy: string, answeredAt: string): Promise<boolean>;
 };
 
 type Env = Record<string, string | undefined>;
@@ -60,6 +82,7 @@ export type StaffAlertDeps = {
   env: Env;
   store: StaffAlertStore | null;
   send: (input: { to: string; body: string; env: Env }) => Promise<SmsSendResult>;
+  replyCode?: () => string;
 };
 
 type PacificParts = {
@@ -133,6 +156,69 @@ export function staffAlertText(input: { customer: string; job_number: string; mi
   return `805 ALERT | ${input.customer} | ${input.job_number} | missing: ${input.missing.join(", ")} | from ${input.from_bot}`;
 }
 
+export function isCustomerEmailEvent(eventType: string): boolean {
+  const normalized = eventType.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  return normalized === "customer email";
+}
+
+/** Truncate on Unicode code points so a multi-unit character is not split. */
+export function truncateCustomerEmailSummary(summary: string): string {
+  const compact = summary.trim().replace(/\s+/g, " ");
+  const chars = Array.from(compact);
+  if (chars.length <= CUSTOMER_EMAIL_SUMMARY_LIMIT) return compact;
+  return chars.slice(0, CUSTOMER_EMAIL_SUMMARY_LIMIT).join("").trimEnd();
+}
+
+export function createReplyCode(): string {
+  let code = "";
+  for (let index = 0; index < 4; index += 1) {
+    code += REPLY_CODE_ALPHABET[randomInt(REPLY_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+function redactAddress(value: string, address: string | null | undefined): string {
+  const needle = address?.trim();
+  if (!needle) return value;
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  return value.replace(pattern, " ").replace(/[ ]{2,}/g, " ").replace(/\s+\./g, ".").trim();
+}
+
+export function customerEmailAlertText(input: {
+  customer: string;
+  job_number: string;
+  summary: string;
+  reply_code: string;
+  from_address?: string | null;
+}): string {
+  const summary = redactAddress(truncateCustomerEmailSummary(input.summary), input.from_address).replace(/[.]+$/u, "");
+  const customer = redactAddress(input.customer, input.from_address);
+  const jobNumber = redactAddress(input.job_number, input.from_address);
+  return `805 CUSTOMER EMAIL | ${customer} | ${jobNumber} | They need a response. ${summary}. Reply to this text to answer them. Code: ${input.reply_code}`;
+}
+
+export function staffAlertSmsBody(input: {
+  customer: string;
+  job_number: string;
+  missing: readonly string[];
+  from_bot: string;
+  event_type: string;
+  summary?: string | null;
+  reply_code?: string | null;
+  from_address?: string | null;
+}): string {
+  if (isCustomerEmailEvent(input.event_type) && input.summary && input.reply_code) {
+    return customerEmailAlertText({
+      customer: input.customer,
+      job_number: input.job_number,
+      summary: input.summary,
+      reply_code: input.reply_code,
+      from_address: input.from_address,
+    });
+  }
+  return staffAlertText(input);
+}
+
 /** A payment token next to a sale token is a payment alert. A sale or signing with no payment token is rejected. */
 export function isSaleOrSigningEvent(eventType: string): boolean {
   const tokens = eventType.trim().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -147,11 +233,18 @@ export function staffAlertCountsTowardDedupe(status: string): boolean {
   return (DEDUPE_STATUSES as readonly string[]).includes(status);
 }
 
-export function staffAlertDedupeKey(input: { customer: string; job_number: string; missing: readonly string[]; event_type: string }): string {
+export function staffAlertDedupeKey(input: {
+  customer: string;
+  job_number: string;
+  missing: readonly string[];
+  event_type: string;
+  email_message_id?: string | null;
+}): string {
   const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
   const missing = input.missing.map(normalize).filter(Boolean).sort().join("|");
-  const material = [normalize(input.customer), normalize(input.job_number), missing, normalize(input.event_type)].join("\n");
-  return createHash("sha256").update(`staff-alert-v1\n${material}`, "utf8").digest("hex");
+  const material = [normalize(input.customer), normalize(input.job_number), missing, normalize(input.event_type)];
+  if (input.email_message_id) material.push(normalize(input.email_message_id));
+  return createHash("sha256").update(`staff-alert-v1\n${material.join("\n")}`, "utf8").digest("hex");
 }
 
 export function bearerToken(header: string | null): string | null {
@@ -257,13 +350,50 @@ export async function send805TwilioSms(input: { to: string; body: string; env: E
   }
 }
 
+type CustomerEmailDetails = {
+  email_message_id: string;
+  email_thread_id: string | null;
+  from_address: string;
+  summary: string;
+  email_subject: string | null;
+};
+
 type ParsedAlert = {
   customer: string;
   job_number: string;
   missing: string[];
   from_bot: string;
   event_type: string;
+  customer_email: CustomerEmailDetails | null;
 };
+
+const CUSTOMER_EMAIL_ADDRESS = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function rfcMessageId(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  const inner = trimmed.replace(/^<|>$/g, "");
+  if (!inner || /[\s<>]/.test(inner) || inner.length > 996) return null;
+  return `<${inner}>`;
+}
+
+function optionalSingleLine(value: unknown, max: number): { ok: true; value: string | null } | { ok: false } {
+  if (value == null || value === "") return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false };
+  const trimmed = value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > max || /[\r\n]/.test(value)) return { ok: false };
+  return { ok: true, value: trimmed };
+}
+
+function optionalToken(value: unknown, max: number): { ok: true; value: string | null } | { ok: false } {
+  if (value == null || value === "") return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false };
+  const trimmed = value.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > max || /\s/.test(trimmed)) return { ok: false };
+  return { ok: true, value: trimmed };
+}
 
 function requiredText(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -294,7 +424,42 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
     missing = items.length ? items : null;
   }
   if (!missing) return { ok: false, error: "missing must be a string or an array of strings." };
-  return { ok: true, value: { customer, job_number: jobNumber, missing, from_bot: fromBot, event_type: eventType } };
+  if (!isCustomerEmailEvent(eventType)) {
+    return { ok: true, value: { customer, job_number: jobNumber, missing, from_bot: fromBot, event_type: eventType, customer_email: null } };
+  }
+  const messageId = rfcMessageId(requiredText(record.email_message_id) || "");
+  if (!requiredText(record.email_message_id)) return { ok: false, error: "email_message_id is required." };
+  if (!messageId) return { ok: false, error: "email_message_id is not a message id." };
+  const fromAddress = requiredText(record.from_address)?.toLowerCase() || "";
+  if (!fromAddress) return { ok: false, error: "from_address is required." };
+  if (!CUSTOMER_EMAIL_ADDRESS.test(fromAddress) || fromAddress.length > 320) {
+    return { ok: false, error: "from_address must be an email address." };
+  }
+  const rawSummary = requiredText(record.summary);
+  if (!rawSummary) return { ok: false, error: "summary is required." };
+  const summary = truncateCustomerEmailSummary(redactAddress(rawSummary, fromAddress));
+  if (!summary) return { ok: false, error: "summary is required." };
+  const thread = optionalToken(record.email_thread_id, 200);
+  if (!thread.ok) return { ok: false, error: "email_thread_id is invalid." };
+  const subject = optionalSingleLine(record.email_subject, 180);
+  if (!subject.ok) return { ok: false, error: "email_subject is invalid." };
+  return {
+    ok: true,
+    value: {
+      customer,
+      job_number: jobNumber,
+      missing,
+      from_bot: fromBot,
+      event_type: CUSTOMER_EMAIL_EVENT,
+      customer_email: {
+        email_message_id: messageId,
+        email_thread_id: thread.value,
+        from_address: fromAddress,
+        summary,
+        email_subject: subject.value,
+      },
+    },
+  };
 }
 
 function jsonError(status: number, error: string, extra: Record<string, unknown> = {}) {
@@ -310,7 +475,14 @@ async function remember(store: StaffAlertStore, row: NewStaffAlert): Promise<Sta
   }
 }
 
-function blankOutcome(input: ParsedAlert, dedupeKey: string, status: StaffAlertStatus, extra: Partial<NewStaffAlert> = {}): NewStaffAlert {
+function blankOutcome(
+  input: ParsedAlert,
+  dedupeKey: string,
+  status: StaffAlertStatus,
+  replyCode: string | null,
+  extra: Partial<NewStaffAlert> = {},
+): NewStaffAlert {
+  const email = input.customer_email;
   return {
     status,
     customer: input.customer,
@@ -326,8 +498,30 @@ function blankOutcome(input: ParsedAlert, dedupeKey: string, status: StaffAlertS
     claim_token: null,
     claimed_at: null,
     lease_until: null,
+    email_message_id: email?.email_message_id ?? null,
+    email_thread_id: email?.email_thread_id ?? null,
+    from_address: email?.from_address ?? null,
+    summary: email?.summary ?? null,
+    reply_code: email ? replyCode : null,
+    recipient_phones: [],
+    email_subject: email?.email_subject ?? null,
+    answered_at: null,
+    answered_by: null,
     ...extra,
   };
+}
+
+function alertSms(input: ParsedAlert, replyCode: string | null): string {
+  return staffAlertSmsBody({
+    customer: input.customer,
+    job_number: input.job_number,
+    missing: input.missing,
+    from_bot: input.from_bot,
+    event_type: input.event_type,
+    summary: input.customer_email?.summary ?? null,
+    reply_code: replyCode,
+    from_address: input.customer_email?.from_address ?? null,
+  });
 }
 
 export function defaultStaffAlertDeps(): StaffAlertDeps {
@@ -356,11 +550,18 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   const input = parsed.value;
   if (!deps.store) return jsonError(503, "Staff alert log is unavailable.");
 
-  const dedupeKey = staffAlertDedupeKey(input);
+  const replyCode = input.customer_email ? (deps.replyCode ? deps.replyCode() : createReplyCode()) : null;
+  const dedupeKey = staffAlertDedupeKey({
+    customer: input.customer,
+    job_number: input.job_number,
+    missing: input.missing,
+    event_type: input.event_type,
+    email_message_id: input.customer_email?.email_message_id ?? null,
+  });
   if (isSaleOrSigningEvent(input.event_type)) {
     console.warn("[staff-alert] rejected", { event_type: input.event_type, job_number: input.job_number });
     try {
-      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "rejected", {
+      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "rejected", replyCode, {
         error: "Sale and contract-signing events are not texted.",
       }));
       return jsonError(422, "Sale and contract-signing events are not texted.", { status: "rejected", id: row.id });
@@ -379,7 +580,7 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   }
   if (recent) {
     try {
-      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "deduped"));
+      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "deduped", replyCode));
       return NextResponse.json({ status: "deduped", id: row.id });
     } catch (error) {
       return jsonError(503, error instanceof Error ? error.message : "Staff alert log is unavailable.");
@@ -390,7 +591,7 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   if (isPacificQuietHours(now)) {
     const deliverAt = nextPacificSevenAm(now).toISOString();
     try {
-      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "held", { deliver_at: deliverAt }));
+      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "held", replyCode, { deliver_at: deliverAt }));
       return NextResponse.json({ status: "held", id: row.id, deliver_at: row.deliver_at });
     } catch (error) {
       return jsonError(503, error instanceof Error ? error.message : "Staff alert log is unavailable.");
@@ -402,14 +603,14 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   if (!config.ok || !recipients.ok) {
     const reason = config.ok === false ? config.reason : recipients.ok === false ? recipients.reason : "Staff alert is not configured.";
     try {
-      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "failed", { error: reason }));
+      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "failed", replyCode, { error: reason }));
       return jsonError(503, reason, { status: "failed", id: row.id });
     } catch (error) {
       return jsonError(503, error instanceof Error ? error.message : "Staff alert log is unavailable.");
     }
   }
 
-  const body = staffAlertText(input);
+  const body = alertSms(input, replyCode);
   const sids: string[] = [];
   const errors: string[] = [];
   for (const to of recipients.phones) {
@@ -421,7 +622,7 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
     const error = errors[0] || "Twilio did not accept the staff alert.";
     console.warn("[staff-alert] send failed", { job_number: input.job_number, error });
     try {
-      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "failed", { error, twilio_sids: sids }));
+      const row = await remember(deps.store, blankOutcome(input, dedupeKey, "failed", replyCode, { error, twilio_sids: sids }));
       return jsonError(502, error, { status: "failed", id: row.id });
     } catch (logError) {
       return jsonError(503, logError instanceof Error ? logError.message : "Staff alert log is unavailable.");
@@ -429,9 +630,10 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   }
 
   try {
-    const row = await remember(deps.store, blankOutcome(input, dedupeKey, "sent", {
+    const row = await remember(deps.store, blankOutcome(input, dedupeKey, "sent", replyCode, {
       sent_at: deps.now().toISOString(),
       twilio_sids: sids,
+      recipient_phones: [...recipients.phones],
     }));
     return NextResponse.json({ status: "sent", id: row.id, sids: row.twilio_sids });
   } catch (error) {
@@ -457,7 +659,7 @@ export async function deliverHeldStaffAlerts(deps: StaffAlertDeps = defaultStaff
   let failed = 0;
   for (const row of claimed) {
     if (!row.claim_token) continue;
-    const body = staffAlertText(row);
+    const body = staffAlertSmsBody(row);
     const sids: string[] = [];
     const errors: string[] = [];
     for (const to of recipients.phones) {
@@ -472,6 +674,7 @@ export async function deliverHeldStaffAlerts(deps: StaffAlertDeps = defaultStaff
           sent_at: deps.now().toISOString(),
           twilio_sids: sids,
           error: null,
+          recipient_phones: [...recipients.phones],
         });
         if (saved) delivered += 1;
       } else {
@@ -514,6 +717,15 @@ function recordFromRow(value: unknown): StaffAlertRecord | null {
     claim_token: row.claim_token ? String(row.claim_token) : null,
     claimed_at: row.claimed_at ? String(row.claimed_at) : null,
     lease_until: row.lease_until ? String(row.lease_until) : null,
+    email_message_id: row.email_message_id ? String(row.email_message_id) : null,
+    email_thread_id: row.email_thread_id ? String(row.email_thread_id) : null,
+    from_address: row.from_address ? String(row.from_address) : null,
+    summary: row.summary ? String(row.summary) : null,
+    reply_code: row.reply_code ? String(row.reply_code) : null,
+    recipient_phones: Array.isArray(row.recipient_phones) ? row.recipient_phones.map(String) : [],
+    email_subject: row.email_subject ? String(row.email_subject) : null,
+    answered_at: row.answered_at ? String(row.answered_at) : null,
+    answered_by: row.answered_by ? String(row.answered_by) : null,
     created_at: row.created_at,
   };
 }
@@ -554,6 +766,45 @@ export function createSupabaseStaffAlertStore(client: SupabaseClient | null): St
         .eq("id", id)
         .eq("claim_token", claimToken)
         .eq("status", "held")
+        .select("id");
+      if (error) throw new Error(error.message);
+      return Array.isArray(data) && data.length > 0;
+    },
+    async findByReplyCode(code, phone) {
+      const { data, error } = await client
+        .from("crm_staff_alerts")
+        .select("*")
+        .eq("event_type", CUSTOMER_EMAIL_EVENT)
+        .eq("status", "sent")
+        .eq("reply_code", code)
+        .contains("recipient_phones", [phone])
+        .order("sent_at", { ascending: false })
+        .limit(1);
+      if (error) throw new Error(error.message);
+      const rows = Array.isArray(data) ? data : [];
+      return recordFromRow(rows[0]);
+    },
+    async findLatestOpenCustomerEmail(phone, sinceIso) {
+      const { data, error } = await client
+        .from("crm_staff_alerts")
+        .select("*")
+        .eq("event_type", CUSTOMER_EMAIL_EVENT)
+        .eq("status", "sent")
+        .is("answered_at", null)
+        .gte("sent_at", sinceIso)
+        .contains("recipient_phones", [phone])
+        .order("sent_at", { ascending: false })
+        .limit(1);
+      if (error) throw new Error(error.message);
+      const rows = Array.isArray(data) ? data : [];
+      return recordFromRow(rows[0]);
+    },
+    async markAnswered(id, answeredBy, answeredAt) {
+      const { data, error } = await client
+        .from("crm_staff_alerts")
+        .update({ answered_at: answeredAt, answered_by: answeredBy })
+        .eq("id", id)
+        .is("answered_at", null)
         .select("id");
       if (error) throw new Error(error.message);
       return Array.isArray(data) && data.length > 0;
