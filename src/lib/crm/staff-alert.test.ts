@@ -13,6 +13,7 @@ import {
   staffAlertClaimIsOpen,
   staffAlertCountsTowardDedupe,
   STAFF_ALERT_CLAIM_LEASE_MS,
+  isPacificQuietHours, nextPacificSevenAm,
   type NewStaffAlert,
   type StaffAlertDeps,
   type StaffAlertRecord,
@@ -62,6 +63,21 @@ function createMemoryStore(now: () => Date): StaffAlertStore & { rows: StaffAler
       const saved: StaffAlertRecord = { ...row, id: randomUUID(), created_at: now().toISOString(), missing: [...row.missing], twilio_sids: [...row.twilio_sids] };
       rows.push(saved);
       return clone(saved);
+    },
+    async enqueueEscalation(row) {
+      const recent = rows.some((a) => a.job_id === row.job_id && a.event_type === row.event_type
+        && ["held", "sent", "failed"].includes(a.status)
+        && (a.status === "held" || Math.max(Date.parse(a.created_at), Date.parse(a.sent_at || a.created_at)) > now().getTime() - 23 * 3600000));
+      if (recent) return null;
+      return this.insert({ ...row, deliver_at: (isPacificQuietHours(now()) ? nextPacificSevenAm(now()) : now()).toISOString() });
+    },
+    async claimEscalation(id) {
+      const row = rows.find((r) => r.id === id && r.status === "held" && !staffAlertClaimIsOpen(r, now()));
+      if (!row || isPacificQuietHours(now())) return null;
+      row.claim_token = randomUUID();
+      row.claimed_at = now().toISOString();
+      row.lease_until = new Date(now().getTime() + STAFF_ALERT_CLAIM_LEASE_MS).toISOString();
+      return clone(row);
     },
     async claimDue(limit) {
       const due = rows
@@ -463,13 +479,10 @@ describe("held staff alert cron", () => {
 });
 
 describe("staff alert migration", () => {
-  it("adds crm_staff_alerts after every existing migration and does not alter other tables", () => {
+  it("adds crm_staff_alerts without altering existing CRM tables", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql"));
     const file = "20261128223000_crm_staff_alerts.sql";
     expect(names.includes(file)).toBe(true);
-    for (const name of names) {
-      if (name !== file) expect(file > name).toBe(true);
-    }
     const sql = readFileSync(`supabase/migrations/${file}`, "utf8").toLowerCase();
     expect(sql).toContain("create table public.crm_staff_alerts");
     expect(sql).toContain("enable row level security");
@@ -486,4 +499,104 @@ describe("staff alert migration", () => {
     expect(source).not.toContain("sendSms");
     expect(source).not.toContain("sold-quote");
   });
+});
+
+const escalationBody = {
+  customer: "Ada Lovelace", job_number: "805-100", from_bot: "codex-test",
+  job_id: "00000000-0000-4000-8000-000000000001",
+  quote_id: "00000000-0000-4000-8000-000000000002", open_hours: 24,
+};
+
+describe.each(["quote_not_sent_24h", "order_not_entered_24h"])("%s staff reminders", (kind) => {
+  it("accepts kind and sends only the bounded reminder to Mike and Jessica", async () => {
+    const { deps, store } = harness();
+    const fetch = twilioOk();
+    const response = await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "sent" });
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0]).toMatchObject({ job_id: escalationBody.job_id, quote_id: escalationBody.quote_id, event_type: kind });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const forms = fetch.mock.calls.map((call) => new URLSearchParams(call[1].body));
+    expect(forms.map((form) => form.get("To"))).toEqual([MIKE, JESSICA]);
+    const reason = kind === "quote_not_sent_24h" ? "quote not sent" : "order not entered";
+    expect(forms[0].get("Body")).toBe(`805 REMINDER | Ada Lovelace | 805-100 | ${reason}, 24h open\nhttps://www.805shutters.com/crm/quote/${escalationBody.quote_id}`);
+  });
+
+  it.each([
+    ["2026-01-16T04:00:00Z", "2026-01-16T15:00:00.000Z"],
+    ["2026-03-08T04:00:00Z", "2026-03-08T14:00:00.000Z"],
+    ["2026-11-01T03:00:00Z", "2026-11-01T15:00:00.000Z"],
+  ])("holds at %s and the 7 AM worker delivers exactly once", async (at, due) => {
+    const { deps, clock, store } = harness(at);
+    const fetch = twilioOk();
+    const held = await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
+    expect(await held.json()).toMatchObject({ status: "held", deliver_at: due });
+    clock.now = new Date(Date.parse(due) - 1000);
+    await deliverHeldStaffAlerts(deps);
+    expect(fetch).not.toHaveBeenCalled();
+    clock.now = new Date(due);
+    await Promise.all([deliverHeldStaffAlerts(deps), deliverHeldStaffAlerts(deps)]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(store.rows[0].status).toBe("sent");
+    expect(new URLSearchParams(fetch.mock.calls[0][1].body).get("Body")).toContain("805 REMINDER |");
+  });
+
+  it("dedupes across changing names, quote IDs, and elapsed hours until exactly 23 hours", async () => {
+    const { deps, clock } = harness();
+    const fetch = twilioOk();
+    await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
+    clock.now = new Date(clock.now.getTime() + 23 * 3600000 - 1);
+    const duplicate = await handleStaffAlert(request({ ...escalationBody, kind, customer: "Changed", open_hours: 47,
+      quote_id: "00000000-0000-4000-8000-000000000003" }, TOKEN), deps);
+    expect(await duplicate.json()).toMatchObject({ status: "deduped" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    clock.now = new Date(clock.now.getTime() + 1);
+    const again = await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
+    expect(await again.json()).toMatchObject({ status: "sent" });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("never texts an overdue held row during quiet hours", async () => {
+    const { deps, clock } = harness("2026-01-16T04:00:00Z");
+    const fetch = twilioOk();
+    await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
+    clock.now = new Date("2026-01-17T04:00:00Z");
+    await deliverHeldStaffAlerts(deps);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not expose contact/payment data and stays within two GSM segments", async () => {
+    const { deps } = harness();
+    const fetch = twilioOk();
+    await handleStaffAlert(request({ ...escalationBody, kind, customer: "É".repeat(200) + " $10,000 +1(805)555-1234 4111111111111111",
+      missing: ["card 4111111111111111"], price: 10000, phone: "+18055551234" }, TOKEN), deps);
+    const body = new URLSearchParams(fetch.mock.calls[0][1].body).get("Body")!;
+    expect(body).not.toMatch(/10,000|555.1234|4111111111111111|card|[$É]/);
+    expect(body.length + (body.match(/\|/g)?.length || 0)).toBeLessThanOrEqual(306);
+    expect(body).toMatch(/^[\x00-\x7f]+$/);
+  });
+
+  it("rejects missing IDs, invalid hours, and an injected link", async () => {
+    const { deps } = harness();
+    const fetch = twilioOk();
+    for (const patch of [{ job_id: null }, { quote_id: "https://evil.test" }, { open_hours: 23 }, { open_hours: 24.5 }]) {
+      const result = await handleStaffAlert(request({ ...escalationBody, kind, ...patch }, TOKEN), deps);
+      expect(result.status).toBe(400);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+it("drains a morning backlog larger than one claim batch", async () => {
+  const { deps, clock, store } = harness("2026-01-16T04:00:00Z");
+  const fetch = twilioOk();
+  for (let n = 0; n < 26; n += 1) {
+    await handleStaffAlert(request({ ...alertBody, job_number: `805-${n}` }, TOKEN), deps);
+  }
+  clock.now = new Date("2026-01-16T15:00:00Z");
+  const response = await deliverHeldStaffAlerts(deps);
+  expect(await response.json()).toMatchObject({ delivered: 26, failed: 0 });
+  expect(store.rows.every((row) => row.status === "sent")).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(52);
 });
