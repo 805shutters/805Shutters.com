@@ -8,6 +8,14 @@ import { placesRequestError } from "./errors";
 const AUTOCOMPLETE_URL = "https://places.googleapis.com/v1/places:autocomplete";
 const DETAILS_URL = "https://places.googleapis.com/v1/places";
 
+// Mainland Ventura County's bounding box, expanded by approximately 30 miles
+// on each side. Google accepts a rectangle, not a county polygon: this is a
+// generous search envelope, not an exact service-eligibility boundary.
+const LOCAL_ADDRESS_SEARCH_BOUNDS = {
+  low: { latitude: 33.60, longitude: -120.02 },
+  high: { latitude: 35.34, longitude: -118.10 }
+};
+
 export function placesApiKey(): string | null {
   const key = process.env.GOOGLE_MAPS_API_KEY?.trim();
   return key ? key : null;
@@ -50,6 +58,7 @@ export async function fetchAutocomplete(
       input,
       sessionToken,
       includedRegionCodes: ["us"],
+      locationRestriction: { rectangle: LOCAL_ADDRESS_SEARCH_BOUNDS },
       languageCode: "en"
     }),
     cache: "no-store"
