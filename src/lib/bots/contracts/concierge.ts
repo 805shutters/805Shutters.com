@@ -3,10 +3,12 @@ import { issue, uuidSchema } from "./common";
 
 /**
  * JSON body the CRM posts to CONCIERGE_MANAGER_WEBHOOK_URL.
- * `buildConciergeAppointmentPayload` is the source. The cron records HTTP
- * status and does not read a response body.
+ * `buildConciergeAppointmentPayload` is the source. The receiver must atomically
+ * ensure one agent per customer_key and return a verified agent receipt.
  */
 export const conciergeAppointmentRequestSchema = z.strictObject({
+  customer_key: z.string().startsWith("805:").min(5),
+  calendar_event_ids: z.array(z.string()),
   test: z.boolean(),
   event_id: z.string().trim().min(1).max(200),
   job_id: uuidSchema.nullable(),
@@ -15,16 +17,18 @@ export const conciergeAppointmentRequestSchema = z.strictObject({
   quote_ids: z.array(z.string()),
   job_number: z.string().nullable(),
   side_mark: z.string().nullable(),
-  appointment_start: z.string().min(1),
-  appointment_start_utc: z.string().min(1),
-  event_type: z.literal("sales_consult"),
+  appointment_start: z.string(),
+  appointment_start_utc: z.string(),
+  event_type: z.enum(["sales_consult", "measure", "install", "follow_up", "customer_backfill"]),
   created_at: z.string().min(1),
 });
 
 export type ConciergeAppointmentRequest = z.infer<typeof conciergeAppointmentRequestSchema>;
 
-/** Acknowledgement the Concierge Manager may return. The CRM cron ignores it. */
+/** Required durable receipt after resolving or creating an agent. */
 export const conciergeAppointmentResponseSchema = z.strictObject({
+  customer_key: z.string().startsWith("805:").min(5),
+  agent_id: z.string().trim().min(1),
   accepted: z.literal(true),
   event_id: z.string().trim().min(1).max(200),
 });

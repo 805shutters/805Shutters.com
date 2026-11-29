@@ -799,6 +799,7 @@ describe("staff alert migration", () => {
     const file = "20261128223000_crm_staff_alerts.sql";
     const customerEmail = "20261129000100_crm_staff_alert_customer_email.sql";
     const concierge = "20261129003000_crm_concierge_appointment_webhook.sql";
+    const conciergeReliability = "20261129145902_concierge_delivery_reliability.sql";
     const emailIntake = "20261129010000_crm_email_intake.sql";
     const emailIntakePayments = "20261129020000_email_intake_invoice_payment.sql";
     const writers = "20261129140000_bot_single_writer_roles.sql";
@@ -809,6 +810,7 @@ describe("staff alert migration", () => {
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
+    expect(names.includes(conciergeReliability)).toBe(true);
     expect(names.includes(emailIntake)).toBe(true);
     expect(names.includes(emailIntakePayments)).toBe(true);
     expect(names.includes(writers)).toBe(true);
@@ -817,7 +819,7 @@ describe("staff alert migration", () => {
     expect(names.includes(escalations)).toBe(true);
     expect(names.includes(policy)).toBe(true);
     for (const name of names) {
-      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy].includes(name)) {
+      if (![file, customerEmail, concierge, conciergeReliability, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy].includes(name)) {
         expect(file > name).toBe(true);
       }
     }

@@ -26,7 +26,7 @@ describe("integration processing evidence", () => {
   });
   it("reports health-store outages as unavailable, never zero or success", async () => {
     const health = await loadIntegrationHealth({ from: () => { throw new Error("offline"); } } as never);
-    expect(health).toHaveLength(6);
+    expect(health).toHaveLength(7);
     expect(health.every(source => source.state === "unavailable" && source.lastSuccessAt === null)).toBe(true);
   });
   it("coalesces health reads for a short window and refreshes after expiry", async () => {
@@ -34,10 +34,10 @@ describe("integration processing evidence", () => {
     vi.useFakeTimers();
     const from = vi.fn(() => ({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:[],error:null})}));
     await Promise.all([loadIntegrationHealth({from} as never), loadIntegrationHealth({from} as never)]);
-    expect(from).toHaveBeenCalledTimes(12);
+    expect(from).toHaveBeenCalledTimes(14);
     await vi.advanceTimersByTimeAsync(15001);
     await loadIntegrationHealth({from} as never);
-    expect(from).toHaveBeenCalledTimes(24);
+    expect(from).toHaveBeenCalledTimes(28);
   });
 
 });

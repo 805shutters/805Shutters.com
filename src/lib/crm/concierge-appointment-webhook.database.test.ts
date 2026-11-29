@@ -36,6 +36,9 @@ beforeAll(async () => {
       customer_name text,
       side_mark text,
       archived_at timestamptz,
+      sold_at timestamptz,
+      signed_at timestamptz,
+      customer_signature text,
       meta jsonb not null default '{}'::jsonb
     );
     create table public.crm_calendar_events (
@@ -49,8 +52,14 @@ beforeAll(async () => {
       end_at timestamptz not null,
       meta jsonb not null default '{}'::jsonb
     );
+    create table public.sales_805_appointments (
+      id uuid primary key, customer_name text, status text,
+      account_id uuid default '72ccf12a-11c0-4261-8ad0-31af8ad0bbfb', created_at timestamptz default now()
+    );
   `);
   await db.exec(migration);
+  await db.exec(`alter table public.crm_jobs add column status text default 'new', add column appointment_start timestamptz, add column created_at timestamptz default now();`);
+  await db.exec(readFileSync("supabase/migrations/20261129145902_concierge_delivery_reliability.sql", "utf8"));
   await db.exec("select set_config('request.jwt.claim.role', 'service_role', false)");
 }, 30000);
 
@@ -58,7 +67,7 @@ beforeEach(async () => {
   await db.exec("reset role");
   await db.exec("select set_config('request.jwt.claim.role', 'service_role', false)");
   await db.exec(`
-    truncate public.crm_concierge_webhook_outbox, public.crm_quotes, public.crm_calendar_events, public.crm_jobs cascade;
+    truncate public.crm_concierge_agents, public.crm_concierge_webhook_outbox, public.crm_quotes, public.crm_calendar_events, public.crm_jobs, public.sales_805_appointments cascade;
   `);
 });
 
@@ -173,4 +182,83 @@ it("claims a row once, releases an expired lease, and stops after a successful s
     { status: "sent", sent: true },
   ]);
   expect(await quoteRows()).toEqual([]);
+});
+
+
+it("records missing configuration on every waiting row without consuming attempts", async () => {
+  await addJob(); await addEvent(EVENT, "sales_consult", "scheduled");
+  expect((await db.query("select crm_concierge_configuration_block('Missing CONCIERGE_MANAGER_WEBHOOK_SECRET') n")).rows).toEqual([{ n: 1 }]);
+  expect((await db.query("select status,attempts,last_error from crm_concierge_webhook_outbox")).rows).toEqual([
+    { status: "pending", attempts: 0, last_error: "Missing CONCIERGE_MANAGER_WEBHOOK_SECRET" },
+  ]);
+});
+
+it("fences separate appointment deliveries for one customer, and reuses its agent", async () => {
+  await addJob(); await addEvent(EVENT, "sales_consult", "scheduled");
+  await addEvent("10000000-0000-4000-8000-000000000011", "sales_consult", "scheduled");
+  const { rows } = await db.query<{ id: string; lease_token: string }>("select * from crm_concierge_webhook_claim(2)");
+  const acquire = (row: typeof rows[number]) => db.query<{ result: { acquired: boolean; agent_id: string | null } }>(
+    "select crm_concierge_customer_acquire($1,$2,'805:pat garcia') result", [row.id, row.lease_token]);
+  expect((await acquire(rows[0])).rows[0].result.acquired).toBe(true);
+  expect((await acquire(rows[1])).rows[0].result.acquired).toBe(false);
+  expect((await db.query("select crm_concierge_delivery_finish($1,$2,'sent',null,null,'agent-pat') ok", [rows[0].id,rows[0].lease_token])).rows).toEqual([{ ok: true }]);
+  expect((await acquire(rows[1])).rows[0].result).toEqual({ acquired: true, agent_id: "agent-pat" });
+});
+
+it("rejects expired completion and backs off before reclaiming retry rows", async () => {
+  await addJob(); await addEvent(EVENT, "sales_consult", "scheduled");
+  const row = (await db.query<{ id: string; lease_token: string }>("select * from crm_concierge_webhook_claim(1)")).rows[0];
+  await db.query("select crm_concierge_customer_acquire($1,$2,'805:pat garcia')", [row.id,row.lease_token]);
+  await db.exec("update crm_concierge_webhook_outbox set lease_expires_at=now()-interval '1 second'; update crm_concierge_agents set lease_expires_at=now()-interval '1 second'");
+  expect((await db.query("select crm_concierge_delivery_finish($1,$2,'sent',null,null,'wrong-agent') ok",[row.id,row.lease_token])).rows).toEqual([{ok:false}]);
+  const next = (await db.query<{ id: string; lease_token: string }>("select * from crm_concierge_webhook_claim(1)")).rows[0];
+  expect(next.lease_token).not.toBe(row.lease_token);
+  await db.query("select crm_concierge_customer_acquire($1,$2,'805:pat garcia')", [next.id,next.lease_token]);
+  await db.query("select crm_concierge_delivery_finish($1,$2,'retry','HTTP 503',now()+interval '4 minutes',null)",[next.id,next.lease_token]);
+  expect((await db.query("select * from crm_concierge_webhook_claim(1)")).rows).toHaveLength(0);
+  expect((await db.query("select agent_id from crm_concierge_agents")).rows).toEqual([{agent_id:null}]);
+});
+
+it("backfill previews appointments and sold jobs without writes, excludes existing agents, and applies idempotently", async () => {
+  await addJob(); await addEvent(EVENT, "measure", "scheduled");
+  await db.query("insert into crm_jobs(id,customer_name,status) values ('20000000-0000-4000-8000-000000000001','Sold Customer','sold'), ('20000000-0000-4000-8000-000000000002','Kane','sold')");
+  await db.query("select crm_concierge_register_existing('805:kane','calendar-kane')");
+  const before = (await db.query("select * from crm_concierge_webhook_outbox")).rows;
+  const { rows } = await db.query<{ customer_key: string; event_id: string }>("select * from crm_concierge_backfill_candidates()");
+  expect(rows.map(r=>r.customer_key)).toEqual(['805:pat garcia','805:sold customer']);
+  expect((await db.query("select * from crm_concierge_webhook_outbox")).rows).toEqual(before);
+  for (const row of rows) {
+    expect((await db.query("select crm_concierge_backfill_enqueue($1) ok",[row.event_id])).rows).toEqual([{ok:true}]);
+    expect((await db.query("select crm_concierge_backfill_enqueue($1) ok",[row.event_id])).rows).toEqual([{ok:false}]);
+  }
+  expect((await db.query("select count(*)::int n from crm_concierge_webhook_outbox")).rows).toEqual([{n:2}]);
+});
+
+it("keeps reconciliation functions and registry inaccessible to public roles", async () => {
+  for (const role of ['anon','authenticated']) {
+    expect((await db.query(`select has_table_privilege('${role}','crm_concierge_agents','SELECT') allowed`)).rows).toEqual([{allowed:false}]);
+    expect((await db.query(`select has_function_privilege('${role}','crm_concierge_register_existing(text,text)','EXECUTE') allowed`)).rows).toEqual([{allowed:false}]);
+    expect((await db.query(`select has_function_privilege('${role}','crm_concierge_backfill_enqueue(uuid)','EXECUTE') allowed`)).rows).toEqual([{allowed:false}]);
+  }
+});
+
+it("includes legacy 805 appointments and signed quotes, excluding cancellations and deleted quotes", async () => {
+  await addJob();
+  await db.query("insert into crm_quotes(id,job_id,status,signed_at) values($1,$2,'draft',now())", [QUOTE,JOB]);
+  await db.exec(`insert into sales_805_appointments(id,customer_name,status) values
+    ('30000000-0000-4000-8000-000000000001','Legacy Customer','scheduled'),
+    ('30000000-0000-4000-8000-000000000002','Canceled Customer','cancelled'),
+    ('30000000-0000-4000-8000-000000000003','Pat Garcia','completed')`);
+  const rows = (await db.query("select customer_key,source_type from crm_concierge_backfill_candidates()")).rows;
+  expect(rows).toEqual([
+    {customer_key:'805:legacy customer',source_type:'sales_appointment'},
+    {customer_key:'805:pat garcia',source_type:'sales_appointment'},
+  ]);
+  await db.exec("delete from sales_805_appointments");
+  expect((await db.query("select customer_key,source_type from crm_concierge_backfill_candidates()")).rows)
+    .toEqual([{customer_key:'805:pat garcia',source_type:'job'}]);
+  await db.exec(`update crm_quotes set meta='{"deleted_at":"2026-11-29"}'::jsonb`);
+  expect((await db.query("select * from crm_concierge_backfill_candidates()")).rows).toEqual([]);
+  await db.exec(`update crm_quotes set meta='{}'::jsonb,status='archived'`);
+  expect((await db.query("select * from crm_concierge_backfill_candidates()")).rows).toEqual([]);
 });
