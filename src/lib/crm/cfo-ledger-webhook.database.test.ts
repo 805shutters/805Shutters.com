@@ -280,8 +280,7 @@ it("keeps the migration additive and free of urls, secrets, and CRM writes", asy
   expect(names).toContain("20261129010000_crm_email_intake.sql");
   expect(names).toContain("20261129020000_email_intake_invoice_payment.sql");
   expect(names).toContain("20261129140000_bot_single_writer_roles.sql");
-  expect(names.at(-2)).toBe("20261129150000_crm_staff_escalations.sql");
-  expect(names.at(-1)).toBe("20261129150100_crm_function_execution_guards.sql");
+  expect(names.at(-1)).toBe("20261129180000_crm_staff_escalations.sql");
   expect(signatureMigrationName > migrationName).toBe(true);
   for (const name of names) {
     if (name > signatureMigrationName) {
