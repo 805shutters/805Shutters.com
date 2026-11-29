@@ -1,4 +1,5 @@
 import type { TechnicalMeasureForm, TechnicalMeasureLine } from "@/lib/crm/technical-measures";
+import { buildPoNumber, sideMarkForNewOrder } from "@/lib/crm/po-side-mark";
 
 export const NORMAN_ROLLER_ADAPTER_VERSION = "2026-07-22.1";
 
@@ -415,8 +416,12 @@ export function buildNormanRollerDraftPlan(
   if (!profile.accountId.trim()) issue(issues, null, "missing_profile", "account_id", "A Norman dealer account profile is required.");
   if (!profile.shipToProfileId.trim()) issue(issues, null, "missing_profile", "ship_to_profile_id", "A Norman ship-to profile is required.");
 
-  const poNumber = form.quote_snapshot.quoteNumber?.trim() || "";
-  const sideMark = form.customer_snapshot.sideMark?.trim() || form.customer_snapshot.name.trim();
+  const jobNumber = form.quote_snapshot.quoteNumber?.trim() || "";
+  const poNumber = buildPoNumber(form.customer_snapshot.name, jobNumber) || "";
+  const sideMark = sideMarkForNewOrder({
+    customerName: form.customer_snapshot.name,
+    storedSideMark: form.customer_snapshot.sideMark,
+  }) || form.customer_snapshot.name.trim();
   if (!poNumber) issue(issues, null, "missing_required_field", "po_number", "Quote number is required for the Norman PO number.");
   if (!sideMark) issue(issues, null, "missing_required_field", "side_mark", "Customer name is required for the Norman side mark.");
 

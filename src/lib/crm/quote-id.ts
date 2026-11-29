@@ -15,16 +15,18 @@
  * `805-0161-FUTURE`, `805-0078-O…`, and an existing trailing suffix such as
  * `805-0257A`. They are never parsed into a number, padded, or stripped.
  *
- * Side mark policy:
- * - On create, the side mark is the customer's last name, a space, and the
- *   full quote ID, when the last name can be read cleanly.
+ * Side mark and PO text are built in `po-side-mark.ts`.
+ * - On create, the side mark is `Last, First` (or the company name).
+ * - The PO number is the last name, one space, and the full quote ID.
  * - A typed side mark is stored and marked overridden. Later automatic
  *   updates do not replace it.
  * - Before the quote is sold, a customer-name or quote-number change
  *   regenerates an automatic side mark. After it is sold (sold status, or a
  *   signed/sold timestamp), the automatic side mark stays put.
- * - If the last name is ambiguous, the side mark is left empty for a person.
+ * - A blank name leaves the automatic side mark empty.
  */
+
+import { buildSideMark as buildCustomerSideMark, deriveCustomerLastName as parseCustomerLastName } from "@/lib/crm/po-side-mark";
 
 export const QUOTE_ID_CONFIG = {
   prefix: "805-",
@@ -41,70 +43,6 @@ export const QUOTE_ID_CONFIG = {
 export const QUOTE_ID_CAPACITY = 32 ** 3;
 
 const ALPHABET_SET = new Set(QUOTE_ID_CONFIG.alphabet.split(""));
-
-const GENERATIONAL_SUFFIXES = new Set([
-  "jr",
-  "sr",
-  "ii",
-  "iii",
-  "iv",
-  "v",
-  "vi",
-  "esq",
-  "esquire",
-  "junior",
-  "senior",
-  "2nd",
-  "3rd",
-  "4th",
-]);
-
-const NAME_PARTICLES = new Set([
-  "de",
-  "da",
-  "del",
-  "della",
-  "di",
-  "van",
-  "von",
-  "der",
-  "den",
-  "la",
-  "le",
-  "st",
-  "ste",
-  "ten",
-  "ter",
-  "du",
-  "dos",
-  "das",
-  "bin",
-  "ibn",
-  "al",
-  "el",
-]);
-
-const COMPANY_TOKENS = new Set([
-  "llc",
-  "inc",
-  "incorporated",
-  "corp",
-  "corporation",
-  "co",
-  "company",
-  "ltd",
-  "limited",
-  "llp",
-  "pllc",
-  "pc",
-  "trust",
-  "associates",
-  "holdings",
-  "group",
-  "enterprises",
-  "services",
-  "solutions",
-]);
 
 const LEGACY_QUOTE_ID =
   /^805-(?:\d{4}|\d{4}[A-Z0-9]+|\d{4}-FUTURE|\d{4}-O[0-9A-F]+)$/;
@@ -221,76 +159,19 @@ export function generateQuoteId(input: {
   throw new QuoteIdExhaustedError(maxAttempts);
 }
 
-function collapseSpaces(value: string): string {
-  return value.trim().replace(/\s+/g, " ");
-}
-
-function bareToken(token: string): string {
-  return token.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-function isGenerationalSuffix(token: string): boolean {
-  return GENERATIONAL_SUFFIXES.has(bareToken(token));
-}
-
-function isCompanyToken(token: string): boolean {
-  return COMPANY_TOKENS.has(bareToken(token)) || token.includes("&");
-}
-
-function stripGenerationalSuffixes(tokens: string[], keepOne: boolean): string[] {
-  const remaining = [...tokens];
-  while (remaining.length > (keepOne ? 1 : 0) && isGenerationalSuffix(remaining[remaining.length - 1] ?? "")) {
-    remaining.pop();
-  }
-  return remaining;
-}
-
-function looksLikeCompany(tokens: string[]): boolean {
-  return tokens.some((token) => isCompanyToken(token));
-}
-
-function explicitLastName(tokens: string[]): string | null {
-  if (!tokens.length || looksLikeCompany(tokens)) return null;
-  const lastName = tokens.join(" ");
-  if (!/[a-z]/i.test(lastName) || /^[a-z]\.?$/i.test(lastName)) return null;
-  return lastName;
-}
-
-function lastNameFromGivenAndSurname(tokens: string[]): string | null {
-  const name = stripGenerationalSuffixes(tokens, true);
-  if (name.length < 2 || looksLikeCompany(name)) return null;
-  const surname = [name[name.length - 1] ?? ""];
-  for (let index = name.length - 2; index >= 1; index -= 1) {
-    if (!NAME_PARTICLES.has(bareToken(name[index] ?? ""))) break;
-    surname.unshift(name[index] ?? "");
-  }
-  return explicitLastName(surname);
+/** Strict surname. A single word or a business returns null. See `po-side-mark.ts`. */
+export function deriveCustomerLastName(customerName: string): string | null {
+  return parseCustomerLastName(customerName);
 }
 
 /**
- * Last name only. Returns null when the name is a single word, a company, or
- * otherwise not clearly a person's surname.
+ * Automatic side mark for a quote that already has an id.
+ * The text is `Last, First` and does not include the quote id.
+ * A missing quote id still returns null so a numberless row is not marked.
  */
-export function deriveCustomerLastName(customerName: string): string | null {
-  const cleaned = collapseSpaces(customerName);
-  if (!cleaned) return null;
-
-  const comma = cleaned.indexOf(",");
-  if (comma >= 0) {
-    const left = stripGenerationalSuffixes(collapseSpaces(cleaned.slice(0, comma)).split(" ").filter(Boolean), true);
-    const right = stripGenerationalSuffixes(collapseSpaces(cleaned.slice(comma + 1)).split(" ").filter(Boolean), false);
-    if (right.length === 0) return lastNameFromGivenAndSurname(left);
-    return explicitLastName(left);
-  }
-
-  return lastNameFromGivenAndSurname(cleaned.split(" ").filter(Boolean));
-}
-
 export function buildSideMark(customerName: string, quoteId: string): string | null {
-  const lastName = deriveCustomerLastName(customerName);
-  const id = normalizeQuoteId(quoteId);
-  if (!lastName || !id) return null;
-  return `${lastName} ${id}`;
+  if (!normalizeQuoteId(quoteId)) return null;
+  return buildCustomerSideMark(customerName);
 }
 
 export function sideMarkForNewQuote(

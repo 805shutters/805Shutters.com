@@ -305,7 +305,8 @@ describe("805 bot contracts", () => {
     expect(staffAlertRequestSchema.parse(alert).event_type).toBe("specialist empty");
     expect(staffAlertRequestSchema.safeParse({ ...alert, event_type: "quote_sold" }).success).toBe(false);
     expect(staffAlertRequestSchema.safeParse({ ...alert, missing: [] }).success).toBe(false);
-    expect(staffAlertRequestSchema.safeParse({ ...alert, customer: " " }).success).toBe(false);
+    expect(staffAlertRequestSchema.parse({ ...alert, customer: " " }).customer).toBe("805-A2K");
+    expect(staffAlertRequestSchema.safeParse({ ...alert, event_type: "measure_needed", customer: " " }).success).toBe(false);
     const id = ID;
     const sent = staffAlertResponseSchema.parse({ status: "sent", id, sids: ["SM1", "SM2"] });
     expect(sent.status === "sent" ? sent.sids : []).toHaveLength(2);

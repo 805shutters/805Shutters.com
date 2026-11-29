@@ -10,6 +10,7 @@ import {
 } from "./shipped-date-config";
 import { fuzzyReviewReason, suggestFuzzyNames, type FuzzyNamePerson } from "./fuzzy-name";
 import { shippingOrderReferences, type ShippingNotice } from "./shipping-notice";
+import { extractJobNumbers, poOrSideMarkMatchesJob } from "@/lib/crm/po-side-mark";
 
 export type ShippedDateManufacturer = ShippingNotice["manufacturer"];
 
@@ -178,7 +179,9 @@ export type NoticeMatch =
 
 /**
  * Match one notice line to crm_quotes by manufacturer order ref (comma-list token)
- * or by PO === quote_number, exact string. Names and addresses are not inputs.
+ * or by the 805 job number inside the PO. `805-W1C` and `Kingi 805-W1C` both
+ * match quote `805-W1C`. `805-257` does not match `805-0257`.
+ * Names and addresses are not inputs.
  * A hit that exists only on a bookkeeping row is not a quote match.
  */
 export function matchNoticeLine(
@@ -189,7 +192,7 @@ export function matchNoticeLine(
 ): NoticeMatch {
   const byRef = quotes.filter(quote => splitOrderRefs(quote.manufacturerOrderRef).some(token => refsEqual(token, orderRef)));
   const po = purchaseOrder?.trim() || "";
-  const byPo = po ? quotes.filter(quote => quote.quoteNumber === po) : [];
+  const byPo = po ? quotes.filter(quote => quote.quoteNumber && poOrSideMarkMatchesJob(po, quote.quoteNumber)) : [];
   const seen = new Map<string, QuoteCandidate>();
   for (const quote of [...byRef, ...byPo]) seen.set(quote.id, quote);
   if (seen.size > 1) return { kind: "multiple", quotes: [...seen.values()] };
@@ -602,12 +605,15 @@ export function createSupabaseShippedDateStore(db: SupabaseClient): ShippedDateS
       }
       const po = purchaseOrder?.trim();
       if (po) {
-        const { data, error } = await db.from("crm_quotes")
-          .select("id,quote_number,status,manufacturer_order_ref,received_at")
-          .eq("quote_number", po)
-          .limit(20);
-        if (error) throw new Error("Quote-number lookup for a shipping notice failed.");
-        rows.push(...((data || []) as QuoteRow[]));
+        const keys = new Set<string>([po, ...extractJobNumbers(po)]);
+        for (const key of keys) {
+          const { data, error } = await db.from("crm_quotes")
+            .select("id,quote_number,status,manufacturer_order_ref,received_at")
+            .eq("quote_number", key)
+            .limit(20);
+          if (error) throw new Error("Quote-number lookup for a shipping notice failed.");
+          rows.push(...((data || []) as QuoteRow[]));
+        }
       }
       const seen = new Map<string, QuoteCandidate>();
       for (const row of rows) seen.set(row.id, mapQuote(row));

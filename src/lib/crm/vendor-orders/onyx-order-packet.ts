@@ -12,6 +12,7 @@ import type {
   TechnicalMeasureForm,
   TechnicalMeasureLineValues,
 } from "@/lib/crm/technical-measures";
+import { buildPoNumber, sideMarkForNewOrder } from "@/lib/crm/po-side-mark";
 
 export const ONYX_PACKET_SCHEMA_VERSION = "onyx-agent-order-packet.v3" as const;
 
@@ -704,8 +705,11 @@ export function buildOnyxAgentOrderPacket(
     },
     header: {
       materialCategory: definition.portalMaterial,
-      sideMark: context.sideMark?.trim() || context.customerName,
-      poNumber: context.quoteNumber,
+      sideMark: sideMarkForNewOrder({
+        customerName: context.customerName,
+        storedSideMark: context.sideMark,
+      }) || context.customerName,
+      poNumber: buildPoNumber(context.customerName, context.quoteNumber || "") || context.quoteNumber,
       rushOrder: sourceLines.some((line) =>
         booleanValue(line.values.details.rush_order) === true
       ),

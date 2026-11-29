@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse, requireCrmUser } from "@/lib/crm/auth";
+import { buildPoNumber, sideMarkForNewOrder } from "@/lib/crm/po-side-mark";
 
 export const runtime = "nodejs";
 
@@ -59,12 +60,17 @@ function packetHtml(input: {
 }) {
   const manifest = object(input.packet.manifest);
   const pages = Array.isArray(manifest.lineItemPages) ? manifest.lineItemPages : [];
+  const customerName = String(input.customer.name || "");
+  const quoteNumber = String(input.packet.quoteNumber || "");
+  const storedSideMark = typeof input.customer.sideMark === "string" ? input.customer.sideMark : null;
   const customerRows = [
     ["Customer", input.customer.name],
     ["Phone", input.customer.phone],
     ["Email", input.customer.email],
     ["Address", [input.customer.address, input.customer.city].filter(Boolean).join(", ")],
-    ["Quote", input.packet.quoteNumber],
+    ["Quote", quoteNumber],
+    ["PO", buildPoNumber(customerName, quoteNumber) || quoteNumber],
+    ["Side mark", sideMarkForNewOrder({ customerName, storedSideMark })],
   ].filter(([, value]) => value);
   const lineHtml = pages.map((page, index) => {
     const line = object(page);
@@ -108,7 +114,8 @@ function onyxPacketHtml(packetValue: unknown) {
     ["Phone", source.customerPhone],
     ["Email", source.customerEmail],
     ["Jobsite", source.jobsiteAddress],
-    ["Quote / PO", source.quoteNumber || header.poNumber],
+    ["Quote", source.quoteNumber],
+    ["PO", header.poNumber || source.quoteNumber],
     ["Product", packet.productDisplayName],
     ["Onyx material", header.materialCategory || "VERIFY IN LIVE ONYX PORTAL"],
     ["Side mark", header.sideMark],

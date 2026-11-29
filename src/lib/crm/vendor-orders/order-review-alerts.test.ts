@@ -16,7 +16,7 @@ describe("Norman order review Telegram alert", () => {
     const message = buildNormanOrderReviewTelegram(alert);
     expect(message).toContain("805 ORDER READY TO REVIEW");
     expect(message).toContain("Manufacturer: Norman");
-    expect(message).toContain("PO: 805-0141");
+    expect(message).toContain("PO: Customer 805-0141");
     expect(message).toContain("Customer: CODEX TEST CUSTOMER");
     expect(message).toContain("Items entered: 2");
     expect(message).toContain("Norman draft: RR-456");

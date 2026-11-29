@@ -1,4 +1,5 @@
 import { sendTelegramMessage, type TelegramResult } from "@/lib/notify/telegram";
+import { poNumberForOutbound } from "@/lib/crm/po-side-mark";
 
 export type NormanOrderReviewAlertInput = {
   formId: string;
@@ -17,7 +18,14 @@ function clean(value: string | null | undefined, fallback: string) {
 }
 
 export function buildNormanOrderReviewTelegram(input: NormanOrderReviewAlertInput) {
-  const poNumber = clean(input.poNumber || input.quoteNumber, "PO unavailable");
+  const poNumber = clean(
+    poNumberForOutbound({
+      customerName: input.customerName,
+      jobNumber: input.quoteNumber,
+      storedPoNumber: input.poNumber,
+    }) || input.poNumber || input.quoteNumber,
+    "PO unavailable",
+  );
   const customerName = clean(input.customerName, "Customer unavailable");
   const lineCount = Math.max(0, Math.floor(Number(input.lineCount) || 0));
   const reviewUrl = `https://www.805shutters.com/crm/technical-measures/${encodeURIComponent(input.formId)}`;

@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { orderCogsAlreadyApplied, orderCogsNaturalKey } from "@/lib/crm/order-cogs";
 import { advanceJobStatus, jobStatusForQuote } from "@/lib/quote/lifecycle";
 import { isLegacyQuoteId, isNewFormatQuoteId, normalizeQuoteId } from "@/lib/crm/quote-id";
+import { extractJobNumbers, poOrSideMarkMatchesJob } from "@/lib/crm/po-side-mark";
 import { crmJobStatuses, type CrmJobStatus, type CrmQuoteStatus } from "@/lib/crm/types";
 import { CrmAuthError } from "@/lib/crm/auth";
 import { IntakeError } from "@/lib/crm/email-intake/errors";
@@ -175,11 +176,8 @@ export function quoteMatchesJobNumber(
   quote: { quoteNumber: string | null; sideMark: string | null },
   jobNumber: string,
 ) {
-  if (quote.quoteNumber && normalizeQuoteId(quote.quoteNumber) === jobNumber) return true;
-  const side = quote.sideMark?.trim() ?? "";
-  if (!side) return false;
-  const last = side.split(/\s+/).pop() ?? "";
-  return normalizeQuoteId(last) === jobNumber;
+  if (quote.quoteNumber && poOrSideMarkMatchesJob(quote.quoteNumber, jobNumber)) return true;
+  return poOrSideMarkMatchesJob(quote.sideMark, jobNumber);
 }
 
 export function bearerToken(header: string | null) {
@@ -240,11 +238,13 @@ export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailInt
   const type = record.type as EmailIntakeType;
   let jobNumber: string | null = null;
   if (record.job_number !== undefined && record.job_number !== null) {
-    const raw = text(record.job_number, 40);
-    if (!raw || !validJobNumber(normalizeQuoteId(raw))) {
-      return { ok: false, error: "job_number must be an 805 job number such as 805-0172 or 805-A2K." };
+    const raw = text(record.job_number, 200);
+    const tokens = raw ? extractJobNumbers(raw) : [];
+    if (tokens.length === 1) jobNumber = tokens[0];
+    else if (raw && tokens.length === 0 && validJobNumber(normalizeQuoteId(raw))) jobNumber = normalizeQuoteId(raw);
+    else {
+      return { ok: false, error: "job_number must be an 805 job number such as 805-0172 or 805-A2K, or a PO that contains exactly one." };
     }
-    jobNumber = normalizeQuoteId(raw);
   }
   let quoteId: string | null = null;
   if (record.quote_id !== undefined && record.quote_id !== null) {

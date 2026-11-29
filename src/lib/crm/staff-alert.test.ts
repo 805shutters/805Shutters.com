@@ -806,6 +806,7 @@ describe("staff alert migration", () => {
     const grants = "20261129160000_bot_role_function_grants.sql";
     const escalations = "20261129180000_crm_staff_escalations.sql";
     const policy = "20261129203000_crm_staff_text_policy.sql";
+    const poFormat = "20261129223000_po_and_side_mark_format.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
@@ -816,8 +817,9 @@ describe("staff alert migration", () => {
     expect(names.includes(grants)).toBe(true);
     expect(names.includes(escalations)).toBe(true);
     expect(names.includes(policy)).toBe(true);
+    expect(names.includes(poFormat)).toBe(true);
     for (const name of names) {
-      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy].includes(name)) {
+      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy, poFormat].includes(name)) {
         expect(file > name).toBe(true);
       }
     }
@@ -830,7 +832,8 @@ describe("staff alert migration", () => {
     expect(grants > locked).toBe(true);
     expect(escalations > grants).toBe(true);
     expect(policy > escalations).toBe(true);
-    expect(names.at(-1)).toBe(policy);
+    expect(poFormat > policy).toBe(true);
+    expect(names.at(-1)).toBe(poFormat);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");

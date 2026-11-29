@@ -27,8 +27,9 @@ describe("vendor order packet email", () => {
 
     expect(result.recipient).toBe("805@805shutters.com");
     expect(result.subject).toBe("Earline Costello - Agentic Order Form");
-    expect(result.text).toBe("Manufacturers: Onyx");
-    expect(result.html).toBe("<p>Manufacturers: Onyx</p>");
+    expect(result.text).toBe("Manufacturers: Onyx\nPO: Costello 805-0138\nSide mark: Costello, Earline");
+    expect(result.html).toBe("<p>Manufacturers: Onyx</p><p>PO: Costello 805-0138</p><p>Side mark: Costello, Earline</p>");
+    expect(result.packet).toMatchObject({ poNumber: "Costello 805-0138", sideMark: "Costello, Earline" });
     expect(result.attachments.map((attachment) => attachment.filename)).toEqual([
       "Earline-Costello-Onyx-Agentic-Order-Form.pdf",
     ]);
@@ -41,5 +42,26 @@ describe("vendor order packet email", () => {
       width_in: 22.5,
       height_in: 70.5,
     });
+  });
+
+  it.each(["Norman", "Sundance", "Lotus", "Polar"])("uses the shared PO and side mark for %s", async (manufacturer) => {
+    const result = await buildVendorOrderPacketEmail({
+      id: "task-vendor",
+      manufacturer,
+      product_type: "shade",
+      source_kind: "signed_contract",
+      source_revision: "contract-1",
+      customer_snapshot: { name: "John Kingi" },
+      quote_snapshot: { quoteNumber: "805-W1C" },
+      routing_keys: [],
+      product_names: ["Shade"],
+      line_count: 1,
+      portal_url: null,
+      order_packet_url: null,
+      payload: { lines: [] },
+    });
+    expect(result.text).toContain("PO: Kingi 805-W1C");
+    expect(result.text).toContain("Side mark: Kingi, John");
+    expect(result.packet).toMatchObject({ poNumber: "Kingi 805-W1C", sideMark: "Kingi, John" });
   });
 });

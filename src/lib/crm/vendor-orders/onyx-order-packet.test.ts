@@ -109,6 +109,7 @@ describe("Onyx agent order packet", () => {
       }],
     });
     expect(packet?.blockingIssues).toEqual([]);
+    expect(packet?.header).toMatchObject({ poNumber: "Customer 805-0200", sideMark: "Customer, Jane" });
   });
 
   it("keeps the signed-contract packet in the customer file but locked while measure is required", () => {
