@@ -21,9 +21,6 @@ export function eligibleBeforeCutoff(eligibleAt: string, cutoff: string) {
     ? pacificDate(eligibleAt) < pacificDate(cutoff)
     : Date.parse(eligibleAt) < Date.parse(cutoff);
 }
-function latest(values: string[]) {
-  return values.sort((a, b) => pacificDate(a).localeCompare(pacificDate(b)) || (a.length === 10 ? 1 : b.length === 10 ? -1 : Date.parse(a) - Date.parse(b))).at(-1) || null;
-}
 export function kenPayableReadiness(row: CrmBookkeepingRow) {
   const correction = (row.meta?.kenPayableReadiness || row.meta?.ownerPayableReadiness) as { ready?: unknown; reason?: string; updatedAt?: string } | undefined;
   if (typeof correction?.ready === "boolean") {
@@ -31,24 +28,15 @@ export function kenPayableReadiness(row: CrmBookkeepingRow) {
     return { ready: correction.ready && accepted, automatic: false, reason: correction.reason || "", revision: correction.updatedAt || null,
       eligibleAt: correction.ready && accepted ? correction.updatedAt! : null, reviewReason: accepted ? null : "Manual readiness needs a reason and timestamp." };
   }
+  // Paid and closed is enough. Install proof does not gate Ken's 10%, and the
+  // eligible date is the close date even when payment or installation is later.
   const closed = row.jobStatus === "closed" || (!row.jobStatus && row.status === "closed");
-  const complete = row.isInstallationComplete || valid(row.completedAt);
-  const ready = row.total > 0 && row.isPaidInFull && complete && closed;
-  let paid = money((row.creditIn || 0) - (row.creditOut || 0));
-  let paidAt: string | null = null;
-  for (const payment of [...row.payments].sort((a, b) => (a.paid_at || a.created_at).localeCompare(b.paid_at || b.created_at))) {
-    paid = money(paid + Number(payment.amount));
-    if (paid >= row.total) { paidAt = payment.paid_at || null; break; }
-  }
-  // Credits may have completed payment later than the final cash receipt.
-  const creditDates = row.creditsIn.map(credit => credit.created_at).filter(valid);
-  if (row.creditIn > 0 && creditDates.length) paidAt = latest([...(paidAt ? [paidAt] : []), ...creditDates]);
-  const completedAt = row.completedAt || row.installationMatchedAt;
+  const ready = row.total > 0 && row.isPaidInFull && closed;
   const closedAt = row.jobClosedAt;
-  const datesKnown = valid(paidAt) && valid(completedAt) && valid(closedAt);
+  const hasCloseDate = valid(closedAt);
   return { ready, automatic: true, reason: "", revision: correction?.updatedAt || null,
-    eligibleAt: ready && datesKnown ? latest([paidAt!, completedAt!, closedAt!]) : null,
-    reviewReason: ready && !datesKnown ? "Missing payment, completion, or closure date. Review readiness before assigning a monthly ledger." : null };
+    eligibleAt: ready && hasCloseDate ? closedAt : null,
+    reviewReason: ready && !hasCloseDate ? "Missing closure date. Review readiness before assigning a monthly ledger." : null };
 }
 
 function sameIdentity(a: CrmPartnerPaymentHistoryAllocation, b: CrmPartnerPaymentHistoryAllocation) {

@@ -18,8 +18,8 @@ describe("Payables job list eligibility", () => {
     expect(isPayablesLedgerJob({ ...ready(), jobStatus: null })).toBe(false);
     expect(isPayablesLedgerJob({ ...ready(), jobStatus: null, jobId: null })).toBe(true);
   });
-  it("excludes incomplete and manually held jobs", () => {
-    expect(isPayablesLedgerJob({ ...ready(), isInstallationComplete: false, completedAt: null })).toBe(false);
+  it("includes paid closed jobs without install proof, and excludes manually held jobs", () => {
+    expect(isPayablesLedgerJob({ ...ready(), isInstallationComplete: false, completedAt: null, installationMatchedAt: null, installationMatchStatus: "unmatched" })).toBe(true);
     for (const field of ["ownerPayableReadiness", "kenPayableReadiness"]) {
       expect(isPayablesLedgerJob({ ...ready(), meta: { [field]: { ready: false, reason: "Still open", updatedAt: "2026-09-19" } } })).toBe(false);
     }
