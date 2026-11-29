@@ -1,6 +1,6 @@
 import { isLegacyQuoteId, isNewFormatQuoteId } from "./quote-id";
 
-export const ESCALATION_KINDS = ["quote_not_sent_24h", "order_not_entered_24h"] as const;
+export const ESCALATION_KINDS = ["quote_not_sent_24h", "order_not_entered_24h", "deposit_missing_24h", "shipping_unconfirmed_24h"] as const;
 export type EscalationKind = typeof ESCALATION_KINDS[number];
 export type EscalationFields = { job_id: string; quote_id: string | null; open_hours: number };
 
@@ -9,7 +9,10 @@ export function isEscalationKind(value: string): value is EscalationKind {
 }
 
 export function escalationReason(kind: EscalationKind): string {
-  return kind === "quote_not_sent_24h" ? "quote not sent" : "order not entered";
+  if (kind === "quote_not_sent_24h") return "quote not sent";
+  if (kind === "deposit_missing_24h") return "deposit missing";
+  if (kind === "shipping_unconfirmed_24h") return "shipping not confirmed";
+  return "order not entered";
 }
 
 export function validEscalationFields(row: Record<string, unknown>): boolean {
