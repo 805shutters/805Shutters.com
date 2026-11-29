@@ -19,6 +19,7 @@ Scope: existing alerts to Mike only. The destination, message text, trigger, sch
 | Appointment reply forwarded as an owner alert | Only if existing forwarding destination matches configured Mike number; inbound handler unchanged |
 | Overdue/bookkeeping and legacy payment-plan owner alerts | Only staff-list entries matching configured Mike number |
 | New in-house plan notification | Existing `owner` channel; customer `sms` and email channels unchanged |
+| Mercury check deposit (`needs_review`, `reversed`) | Existing `MIKE_805_SALES_SMS_NUMBER`. `MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED` defaults off and keeps this sender. `true` uses `TWILIO_805_*` only |
 
 Mixed-recipient lists do not infer ownership from an old public number. If `MIKE_805_SALES_SMS_NUMBER` is absent/invalid, those lists retain their existing routing; release verification must confirm it resolves to Mike's already-verified personal phone. Existing fallback recipients are not replaced or supplemented.
 
