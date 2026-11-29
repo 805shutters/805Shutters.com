@@ -7,6 +7,16 @@ import { toE164 } from "@/lib/notify/phone";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
 import { escalationReason, escalationText, isEscalationKind, validEscalationFields, type EscalationFields } from "./staff-escalation-message";
+import { confirmEscalationSend } from "./staff-text-context";
+import {
+  STAFF_DIGEST_EVENT,
+  isManagedStaffText,
+  isStaffTextRecipient,
+  resolveStaffTextRecipients,
+  staffTextAlertsEnabled,
+  staffTextCap,
+  staffTextGoLiveAt,
+} from "./staff-text-policy";
 
 const PACIFIC = "America/Los_Angeles";
 const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -48,6 +58,7 @@ export type StaffAlertRecord = Partial<EscalationFields> & {
   email_subject: string | null;
   answered_at: string | null;
   answered_by: string | null;
+  policy_version?: string | null;
   created_at: string;
 };
 
@@ -73,13 +84,16 @@ export type StaffAlertStore = {
   findByReplyCode(code: string, phone: string): Promise<StaffAlertRecord | null>;
   findLatestOpenCustomerEmail(phone: string, sinceIso: string): Promise<StaffAlertRecord | null>;
   markAnswered(id: string, answeredBy: string, answeredAt: string): Promise<boolean>;
+  recordVerification?(row: { jobId: string; quoteId: string | null; eventType: string; stage: string; detail: string; dedupeKey: string }): Promise<void>;
 };
 
 type Env = Record<string, string | undefined>;
 
 type SmsSendResult =
   | { ok: true; sid: string }
-  | { ok: false; error: string };
+  | { ok: false; skipped?: "paused" | "disabled"; error: string };
+
+export type StaffTextDecision = "text" | "clear" | "unverified" | "deduped" | "stale" | "paused" | "disabled";
 
 export type StaffAlertDeps = {
   now: () => Date;
@@ -87,6 +101,16 @@ export type StaffAlertDeps = {
   store: StaffAlertStore | null;
   send: (input: { to: string; body: string; env: Env }) => Promise<SmsSendResult>;
   replyCode?: () => string;
+  /** Shared SMS budget for one cron run. Default cap applies when this is omitted. */
+  textBudget?: { remaining: number };
+  confirmStaffText?: (input: {
+    event_type: string;
+    job_id?: string;
+    quote_id?: string | null;
+    open_hours?: number;
+    customer: string;
+    job_number: string;
+  }) => Promise<StaffTextDecision>;
 };
 
 type PacificParts = {
@@ -244,6 +268,9 @@ export function staffAlertSmsBody(input: {
   reply_code?: string | null;
   from_address?: string | null;
 }): string {
+  if (input.event_type === STAFF_DIGEST_EVENT) {
+    return input.summary?.trim() || "805 REMINDER | Backlog before go-live. No individual texts for those.";
+  }
   if (isCustomerEmailEvent(input.event_type) && input.summary && input.reply_code) {
     return customerEmailAlertText({
       customer: input.customer,
@@ -354,14 +381,21 @@ export function staffAlertClaimIsOpen(
   return true;
 }
 
-export function staffAlertRecipients(env: Env): { ok: true; phones: [string, string] } | { ok: false; reason: string } {
-  const mike = toE164(env.MIKE_805_SALES_SMS_NUMBER);
-  const jessica = toE164(env.JESSICA_805_SALES_SMS_NUMBER);
-  if (!mike || !jessica) return { ok: false, reason: "Staff alert recipients are not configured." };
-  return { ok: true, phones: [mike, jessica] };
+export function staffAlertRecipients(env: Env): { ok: true; phones: string[] } | { ok: false; reason: string } {
+  const resolved = resolveStaffTextRecipients(env);
+  if (resolved.disabled) return { ok: false, reason: "disabled" };
+  return { ok: true, phones: resolved.phones };
+}
+
+export function staffTextOpenedBeforeGoLive(row: { created_at: string; open_hours?: number | null; event_type: string }, goLiveAt: string): boolean {
+  if (row.event_type === STAFF_DIGEST_EVENT || !isManagedStaffText(row.event_type)) return false;
+  if (row.open_hours == null || !Number.isFinite(Number(row.open_hours))) return true;
+  return Date.parse(row.created_at) - Number(row.open_hours) * 3600000 < Date.parse(goLiveAt);
 }
 
 export async function send805TwilioSms(input: { to: string; body: string; env: Env }): Promise<SmsSendResult> {
+  if (!staffTextAlertsEnabled(input.env)) return { ok: false, skipped: "paused", error: "Staff text alerts are off." };
+  if (!isStaffTextRecipient(input.to, input.env)) return { ok: false, skipped: "disabled", error: "Recipient is not a staff number." };
   const config = read805StaffAlertTwilio(input.env);
   if (!config.ok) return { ok: false, error: config.reason };
   const params = new URLSearchParams({
@@ -657,6 +691,7 @@ export function defaultStaffAlertDeps(): StaffAlertDeps {
     env: process.env,
     store: createSupabaseStaffAlertStore(getSupabaseServiceClient()),
     send: send805TwilioSms,
+    confirmStaffText: (input) => confirmEscalationSend(input, new Date(), process.env, getSupabaseServiceClient()),
   };
 }
 
@@ -704,6 +739,10 @@ export async function processStaffAlert(payload: unknown, deps: StaffAlertDeps, 
     }
   }
 
+  if (!staffTextAlertsEnabled(deps.env)) return NextResponse.json({ status: "paused" });
+  const gated = staffAlertRecipients(deps.env);
+  if (!gated.ok && gated.reason === "disabled") return NextResponse.json({ status: "disabled" });
+
   const since = new Date(deps.now().getTime() - DEDUPE_WINDOW_MS).toISOString();
   let recent: StaffAlertRecord | null;
   try {
@@ -734,6 +773,7 @@ export async function processStaffAlert(payload: unknown, deps: StaffAlertDeps, 
 
   const config = read805StaffAlertTwilio(deps.env);
   const recipients = staffAlertRecipients(deps.env);
+  if (!recipients.ok && recipients.reason === "disabled") return NextResponse.json({ status: "disabled" });
   if (!config.ok || !recipients.ok) {
     const reason = config.ok === false ? config.reason : recipients.ok === false ? recipients.reason : "Staff alert is not configured.";
     try {
@@ -747,11 +787,14 @@ export async function processStaffAlert(payload: unknown, deps: StaffAlertDeps, 
   const body = alertSms(input, replyCode);
   const sids: string[] = [];
   const errors: string[] = [];
+  let skipped: "paused" | "disabled" | null = null;
   for (const to of recipients.phones) {
     const result = await deps.send({ to, body, env: deps.env });
     if (result.ok) sids.push(result.sid);
+    else if (result.skipped) skipped = result.skipped;
     else errors.push(result.error);
   }
+  if (sids.length === 0 && skipped && errors.length === 0) return NextResponse.json({ status: skipped });
   if (errors.length > 0 || sids.length !== recipients.phones.length) {
     const error = errors[0] || "Twilio did not accept the staff alert.";
     console.warn("[staff-alert] send failed", { job_number: input.job_number, error });
@@ -777,7 +820,14 @@ export async function processStaffAlert(payload: unknown, deps: StaffAlertDeps, 
 
 async function queueStaffEscalation(input: ParsedAlert, deps: StaffAlertDeps, queueOnly = false) {
   if (!deps.store?.enqueueEscalation || !deps.store.claimEscalation) return jsonError(503, "Staff escalation queue is unavailable.");
+  if (!staffTextAlertsEnabled(deps.env)) return NextResponse.json({ status: "paused" });
+  const recipients = staffAlertRecipients(deps.env);
+  if (!recipients.ok && recipients.reason === "disabled") return NextResponse.json({ status: "disabled" });
   try {
+    const decision = deps.confirmStaffText
+      ? await deps.confirmStaffText(input)
+      : await confirmEscalationSend(input, deps.now(), deps.env, getSupabaseServiceClient());
+    if (decision !== "text") return NextResponse.json({ status: decision });
     const key = createHash("sha256").update(`staff-escalation-v1:${input.job_id}:${input.event_type}`).digest("hex");
     const row = await deps.store.enqueueEscalation(blankOutcome(input, key, "held", null));
     if (!row) return NextResponse.json({ status: "deduped" });
@@ -785,15 +835,14 @@ async function queueStaffEscalation(input: ParsedAlert, deps: StaffAlertDeps, qu
       return NextResponse.json({ status: "held", id: row.id, deliver_at: row.deliver_at });
     }
     const config = read805StaffAlertTwilio(deps.env);
-    const recipients = staffAlertRecipients(deps.env);
     if (!config.ok || !recipients.ok) {
-      // Preserve the queued reminder for the existing 7 AM worker.
       return jsonError(503, "Staff alert delivery is not configured.", { status: "held", id: row.id });
     }
     const claimed = await deps.store.claimEscalation(row.id);
     if (!claimed) return NextResponse.json({ status: "held", id: row.id, deliver_at: row.deliver_at });
     const delivery = await deliverClaimedStaffAlerts([claimed], deps);
-    const result = await delivery.json() as { delivered?: number; failed?: number };
+    const result = await delivery.json() as { delivered?: number; failed?: number; status?: string };
+    if (result.status === "paused" || result.status === "disabled") return NextResponse.json({ status: result.status, id: row.id });
     if (result.failed) return jsonError(502, "Twilio did not accept the staff alert.", { status: "failed", id: row.id });
     return NextResponse.json({ status: result.delivered ? "sent" : "held", id: row.id });
   } catch {
@@ -803,9 +852,11 @@ async function queueStaffEscalation(input: ParsedAlert, deps: StaffAlertDeps, qu
 
 export async function deliverHeldStaffAlerts(deps: StaffAlertDeps = defaultStaffAlertDeps(), deadline = Date.now() + 240_000) {
   if (!deps.store) return jsonError(503, "Staff alert log is unavailable.");
+  if (!staffTextAlertsEnabled(deps.env)) return NextResponse.json({ status: "paused", delivered: 0, failed: 0 });
+  const recipients = staffAlertRecipients(deps.env);
+  if (!recipients.ok && recipients.reason === "disabled") return NextResponse.json({ status: "disabled", delivered: 0, failed: 0 });
   if (isPacificQuietHours(deps.now())) return NextResponse.json({ status: "ok", delivered: 0, failed: 0 });
   const config = read805StaffAlertTwilio(deps.env);
-  const recipients = staffAlertRecipients(deps.env);
   if (config.ok === false) return jsonError(503, config.reason);
   if (recipients.ok === false) return jsonError(503, recipients.reason);
   let delivered = 0;
@@ -838,14 +889,36 @@ async function deliverClaimedStaffAlerts(claimed: StaffAlertRecord[], deps: Staf
       if (isPacificQuietHours(deps.now())) return;
       const row = claimed[next++];
       if (!row.claim_token) continue;
+      if (isManagedStaffText(row.event_type) && staffTextOpenedBeforeGoLive(row, staffTextGoLiveAt(deps.env))) {
+        try {
+          await store.finish(row.id, row.claim_token, {
+            status: "failed",
+            sent_at: null,
+            twilio_sids: [],
+            error: "Stale backlog is not texted individually.",
+          });
+        } catch (error) {
+          console.warn("[staff-alert] stale release failed", error instanceof Error ? error.name : "Error");
+        }
+        continue;
+      }
+      if (isManagedStaffText(row.event_type)) {
+        const budget = deps.textBudget ?? { remaining: staffTextCap(deps.env) };
+        deps.textBudget = budget;
+        if (budget.remaining < recipients.phones.length) continue;
+        budget.remaining -= recipients.phones.length;
+      }
       const body = staffAlertSmsBody(row);
       const sids: string[] = [];
       const errors: string[] = [];
+      let skipped: "paused" | "disabled" | null = null;
       for (const to of recipients.phones) {
         const result = await deps.send({ to, body, env: deps.env });
         if (result.ok) sids.push(result.sid);
+        else if (result.skipped) skipped = result.skipped;
         else errors.push(result.error);
       }
+      if (sids.length === 0 && skipped && errors.length === 0) continue;
       try {
         if (errors.length === 0 && sids.length === recipients.phones.length) {
           const saved = await store.finish(row.id, row.claim_token, {
@@ -1000,6 +1073,18 @@ export function createSupabaseStaffAlertStore(client: SupabaseClient | null): St
         .select("id");
       if (error) throw new Error(error.message);
       return Array.isArray(data) && data.length > 0;
+    },
+    async recordVerification(row) {
+      const { error } = await client.from("crm_staff_alert_verifications").upsert({
+        job_id: row.jobId,
+        quote_id: row.quoteId,
+        event_type: row.eventType,
+        stage: row.stage,
+        outcome: "unverified",
+        detail: row.detail,
+        dedupe_key: row.dedupeKey,
+      }, { onConflict: "dedupe_key" });
+      if (error) throw new Error("Staff alert verification log is unavailable.");
     },
   };
 }

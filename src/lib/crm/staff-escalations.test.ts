@@ -5,6 +5,7 @@ import { handleStaffEscalations } from "./staff-escalations";
 import { escalationText } from "./staff-escalation-message";
 import { GET } from "@/app/api/cron/escalations/route";
 import type { StaffAlertDeps, StaffAlertRecord, StaffAlertStore } from "./staff-alert";
+import { emptyStaffTextContext, type StaffTextContext } from "./staff-text-policy";
 
 const candidate = {
   job_id: "00000000-0000-4000-8000-000000000001", quote_id: "00000000-0000-4000-8000-000000000002",
@@ -13,11 +14,44 @@ const candidate = {
 function request(token?: string) {
   return new NextRequest("https://www.805shutters.com/api/cron/escalations/", { headers: token ? { authorization: `Bearer ${token}` } : {} });
 }
+const openContext = (): StaffTextContext => ({
+  ...emptyStaffTextContext(),
+  historyLoaded: true,
+  paymentsLoaded: true,
+  bookkeepingLoaded: true,
+  intakeLoaded: true,
+  vendorLoaded: true,
+  noticesLoaded: true,
+  jobs: [
+    { jobId: candidate.job_id, phone: "8055550100", email: null, customerName: "Ada", address: null, depositPaid: 0 },
+    { jobId: "00000000-0000-4000-8000-000000000009", phone: "8055550199", email: null, customerName: "Grace", address: null, depositPaid: 0 },
+  ],
+  quotes: [{
+    quoteId: "00000000-0000-4000-8000-000000000099",
+    jobId: "00000000-0000-4000-8000-000000000009",
+    status: "sold",
+    soldAt: "2026-01-01T00:00:00.000Z",
+    phone: "8055550199",
+  }],
+});
 function harness() {
   const enqueueEscalation = vi.fn(async (row) => ({ ...row, id: "alert-id", created_at: "2026-01-16T04:00:00Z", deliver_at: "2026-01-16T15:00:00Z" }) as StaffAlertRecord);
-  const store = { enqueueEscalation, claimEscalation: vi.fn() } as unknown as StaffAlertStore;
-  const deps: StaffAlertDeps = { env: { CRON_SECRET: "cron-test" }, now: () => new Date("2026-01-16T04:00:00Z"), store, send: vi.fn() };
-  return { deps, enqueueEscalation };
+  const insert = vi.fn(async (row) => ({ ...row, id: "digest-id", created_at: "2026-01-16T04:00:00Z" }) as StaffAlertRecord);
+  const store = { enqueueEscalation, claimEscalation: vi.fn(), insert } as unknown as StaffAlertStore;
+  const deps: StaffAlertDeps = {
+    env: {
+      CRON_SECRET: "cron-test",
+      STAFF_TEXT_ALERTS_ENABLED: "true",
+      STAFF_TEXT_ALERTS_GOLIVE_AT: "2020-01-01T00:00:00.000Z",
+      STAFF_TEXT_ALERTS_MAX_PER_RUN: "20",
+      MIKE_805_SALES_SMS_NUMBER: "+18055550101",
+      JESSICA_805_SALES_SMS_NUMBER: "+18055550102",
+    },
+    now: () => new Date("2026-01-16T04:00:00Z"),
+    store,
+    send: vi.fn(),
+  };
+  return { deps, enqueueEscalation, insert };
 }
 afterEach(() => vi.unstubAllEnvs());
 it("guards the real route and schedules an hourly trailing-slash URL", async () => {
@@ -48,14 +82,70 @@ it("does not query CRM before authorization", async () => {
   expect((await handleStaffEscalations(request("wrong"), deps, load)).status).toBe(401);
   expect(load).not.toHaveBeenCalled();
 });
-it("queues both kinds through the staff-alert path without needing the bot token", async () => {
+it("queues a fresh unsold quote and a separate sold order without needing the bot token", async () => {
   const { deps, enqueueEscalation } = harness();
-  const response = await handleStaffEscalations(request("cron-test"), deps, async () => [candidate, { ...candidate, event_type: "order_not_entered_24h" }]);
+  const order = {
+    ...candidate,
+    job_id: "00000000-0000-4000-8000-000000000009",
+    quote_id: "00000000-0000-4000-8000-000000000099",
+    event_type: "order_not_entered_24h" as const,
+    customer: "Grace",
+  };
+  const response = await handleStaffEscalations(request("cron-test"), deps, async () => [candidate, order], openContext);
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ checked: 2, held: 2, delivered: 0, failed: 0 });
+  expect(await response.json()).toMatchObject({ held: 2, delivered: 0, failed: 0 });
   expect(enqueueEscalation).toHaveBeenCalledTimes(2);
   expect(enqueueEscalation.mock.calls.map(([row]) => row.event_type)).toEqual(["quote_not_sent_24h", "order_not_entered_24h"]);
   expect(deps.send).not.toHaveBeenCalled();
+});
+it("caps one run at 3 Twilio messages, so two recipients get one item", async () => {
+  const { deps, enqueueEscalation } = harness();
+  deps.env.STAFF_TEXT_ALERTS_MAX_PER_RUN = "3";
+  const rows = [0, 1, 2, 3].map((index) => ({
+    ...candidate,
+    job_id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    quote_id: null,
+    customer: `Customer ${index}`,
+    job_number: `805-${index}`,
+  }));
+  const jobs = rows.map((row, index) => ({
+    jobId: row.job_id,
+    phone: `80555501${index}${index}`,
+    email: null,
+    customerName: row.customer,
+    address: null,
+    depositPaid: 0,
+  }));
+  const response = await handleStaffEscalations(request("cron-test"), deps, async () => rows, async () => ({
+    ...openContext(),
+    jobs,
+    quotes: [],
+  }));
+  expect(response.status).toBe(200);
+  expect(enqueueEscalation).toHaveBeenCalledTimes(1);
+  expect(deps.send).not.toHaveBeenCalled();
+});
+it("stays paused when the kill switch is off and does not read the queue", async () => {
+  const { deps, enqueueEscalation } = harness();
+  delete deps.env.STAFF_TEXT_ALERTS_ENABLED;
+  const load = vi.fn();
+  const response = await handleStaffEscalations(request("cron-test"), deps, load);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ status: "paused", sent: 0, held: 0 });
+  expect(load).not.toHaveBeenCalled();
+  expect(enqueueEscalation).not.toHaveBeenCalled();
+  expect(deps.send).not.toHaveBeenCalled();
+});
+it("skips PAUSED recipients without sending or enqueueing", async () => {
+  const { deps, enqueueEscalation } = harness();
+  deps.env.MIKE_805_SALES_SMS_NUMBER = "PAUSED";
+  deps.env.JESSICA_805_SALES_SMS_NUMBER = "PAUSED";
+  const load = vi.fn();
+  const response = await handleStaffEscalations(request("cron-test"), deps, load);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ status: "disabled" });
+  expect(load).not.toHaveBeenCalled();
+  expect(enqueueEscalation).not.toHaveBeenCalled();
 });
 it("reports database failure without disclosing its response", async () => {
   const { deps } = harness();
@@ -66,7 +156,7 @@ it("reports database failure without disclosing its response", async () => {
 it("reports enqueue failure, so an unavailable migration cannot look like a successful cron", async () => {
   const { deps, enqueueEscalation } = harness();
   enqueueEscalation.mockRejectedValue(new Error("missing migration"));
-  const response = await handleStaffEscalations(request("cron-test"), deps, async () => [candidate]);
+  const response = await handleStaffEscalations(request("cron-test"), deps, async () => [candidate], openContext);
   expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({ checked: 1, failed: 1 });
 });

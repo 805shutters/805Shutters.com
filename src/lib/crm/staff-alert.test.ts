@@ -77,10 +77,8 @@ function createMemoryStore(now: () => Date): StaffAlertStore & { rows: StaffAler
       return clone(saved);
     },
     async enqueueEscalation(row) {
-      const recent = rows.some((a) => a.job_id === row.job_id && a.event_type === row.event_type
-        && ["held", "sent", "failed"].includes(a.status)
-        && (a.status === "held" || Math.max(Date.parse(a.created_at), Date.parse(a.sent_at || a.created_at)) > now().getTime() - 23 * 3600000));
-      if (recent) return null;
+      const blocked = rows.some((alert) => alert.job_id === row.job_id && alert.event_type === row.event_type && (alert.status === "held" || alert.status === "sent"));
+      if (blocked) return null;
       return this.insert({ ...row, deliver_at: (isPacificQuietHours(now()) ? nextPacificSevenAm(now()) : now()).toISOString() });
     },
     async claimEscalation(id) {
@@ -159,12 +157,16 @@ function harness(at = "2026-01-16T18:00:00.000Z") {
     TWILIO_AUTH_TOKEN: "shared-token",
     TWILIO_MESSAGING_SERVICE_SID: SHARED_SERVICE,
     TWILIO_FROM_PHONE: OWNER_ALERT_FROM_PHONE,
+    STAFF_TEXT_ALERTS_ENABLED: "true",
+    STAFF_TEXT_ALERTS_GOLIVE_AT: "2020-01-01T00:00:00.000Z",
+    STAFF_TEXT_ALERTS_MAX_PER_RUN: "20",
   };
   const deps: StaffAlertDeps = {
     now: () => clock.now,
     env,
     store,
     send: send805TwilioSms,
+    confirmStaffText: async () => "text",
   };
   return { clock, store, env, deps };
 }
@@ -803,6 +805,7 @@ describe("staff alert migration", () => {
     const locked = "20261129150000_lock_security_definer_functions.sql";
     const grants = "20261129160000_bot_role_function_grants.sql";
     const escalations = "20261129180000_crm_staff_escalations.sql";
+    const policy = "20261129203000_crm_staff_text_policy.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
@@ -812,8 +815,9 @@ describe("staff alert migration", () => {
     expect(names.includes(locked)).toBe(true);
     expect(names.includes(grants)).toBe(true);
     expect(names.includes(escalations)).toBe(true);
+    expect(names.includes(policy)).toBe(true);
     for (const name of names) {
-      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations].includes(name)) {
+      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy].includes(name)) {
         expect(file > name).toBe(true);
       }
     }
@@ -825,7 +829,8 @@ describe("staff alert migration", () => {
     expect(locked > writers).toBe(true);
     expect(grants > locked).toBe(true);
     expect(escalations > grants).toBe(true);
-    expect(names.at(-1)).toBe(escalations);
+    expect(policy > escalations).toBe(true);
+    expect(names.at(-1)).toBe(policy);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");
@@ -895,7 +900,7 @@ describe.each(["quote_not_sent_24h", "order_not_entered_24h"])("%s staff reminde
     expect(new URLSearchParams(fetch.mock.calls[0][1].body).get("Body")).toContain("805 REMINDER |");
   });
 
-  it("dedupes across changing names, quote IDs, and elapsed hours until exactly 23 hours", async () => {
+  it("stays deduped after 23 hours because a sent reminder is permanent", async () => {
     const { deps, clock } = harness();
     const fetch = twilioOk();
     await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
@@ -904,10 +909,10 @@ describe.each(["quote_not_sent_24h", "order_not_entered_24h"])("%s staff reminde
       quote_id: "00000000-0000-4000-8000-000000000003" }, TOKEN), deps);
     expect(await duplicate.json()).toMatchObject({ status: "deduped" });
     expect(fetch).toHaveBeenCalledTimes(2);
-    clock.now = new Date(clock.now.getTime() + 1);
+    clock.now = new Date(clock.now.getTime() + 48 * 3600000);
     const again = await handleStaffAlert(request({ ...escalationBody, kind }, TOKEN), deps);
-    expect(await again.json()).toMatchObject({ status: "sent" });
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(await again.json()).toMatchObject({ status: "deduped" });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("never texts an overdue held row during quiet hours", async () => {
@@ -952,4 +957,28 @@ it("drains a morning backlog larger than one claim batch", async () => {
   expect(await response.json()).toMatchObject({ delivered: 26, failed: 0 });
   expect(store.rows.every((row) => row.status === "sent")).toBe(true);
   expect(fetch).toHaveBeenCalledTimes(52);
+});
+
+it("does not text or mark a send when the kill switch is off", async () => {
+  const { deps, env, store } = harness();
+  env.STAFF_TEXT_ALERTS_ENABLED = "";
+  const fetch = twilioOk();
+  const response = await handleStaffAlert(request(alertBody, TOKEN), deps);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: "paused" });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(store.rows).toEqual([]);
+});
+
+it("skips PAUSED staff numbers without an error and without marking anything sent", async () => {
+  const { deps, env, store } = harness();
+  env.MIKE_805_SALES_SMS_NUMBER = "PAUSED";
+  env.JESSICA_805_SALES_SMS_NUMBER = "PAUSED";
+  const fetch = twilioOk();
+  const response = await handleStaffAlert(request({ ...escalationBody, event_type: "quote_not_sent_24h", kind: "quote_not_sent_24h" }, TOKEN), deps);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ status: "disabled" });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(store.rows.some((row) => row.status === "sent")).toBe(false);
+  expect(store.rows).toEqual([]);
 });
