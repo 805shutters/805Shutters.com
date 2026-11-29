@@ -157,8 +157,22 @@ export function staffAlertText(input: { customer: string; job_number: string; mi
 }
 
 export function isCustomerEmailEvent(eventType: string): boolean {
-  const normalized = eventType.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const normalized = normalizeStaffAlertEvent(eventType);
   return normalized === "customer email";
+}
+
+/**
+ * Concierge empty-result alerts. `specialist_empty` and `specialist no result`
+ * are the same family. Sale, sold, signed, signing, signature, and accepted
+ * tokens stay rejected even if they are written next to these words.
+ */
+export function isSpecialistEmptyEvent(eventType: string): boolean {
+  const normalized = normalizeStaffAlertEvent(eventType);
+  return normalized === "specialist empty" || normalized === "specialist no result";
+}
+
+function normalizeStaffAlertEvent(eventType: string): string {
+  return eventType.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /** Truncate on Unicode code points so a multi-unit character is not split. */
@@ -197,6 +211,21 @@ export function customerEmailAlertText(input: {
   return `805 CUSTOMER EMAIL | ${customer} | ${jobNumber} | They need a response. ${summary}. Reply to this text to answer them. Code: ${input.reply_code}`;
 }
 
+export function specialistEmptyAlertText(input: {
+  customer: string;
+  job_number: string;
+  missing: readonly string[];
+  from_bot: string;
+  summary?: string | null;
+}): string {
+  const base = staffAlertText(input);
+  const extra = input.summary?.trim();
+  if (!extra) return base;
+  const marker = ` | from ${input.from_bot}`;
+  if (base.endsWith(marker)) return `${base.slice(0, -marker.length)} | ${extra}${marker}`;
+  return `${base} | ${extra}`;
+}
+
 export function staffAlertSmsBody(input: {
   customer: string;
   job_number: string;
@@ -216,6 +245,7 @@ export function staffAlertSmsBody(input: {
       from_address: input.from_address,
     });
   }
+  if (isSpecialistEmptyEvent(input.event_type)) return specialistEmptyAlertText(input);
   return staffAlertText(input);
 }
 
@@ -365,6 +395,7 @@ type ParsedAlert = {
   from_bot: string;
   event_type: string;
   customer_email: CustomerEmailDetails | null;
+  specialist_summary: string | null;
 };
 
 const CUSTOMER_EMAIL_ADDRESS = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -401,16 +432,73 @@ function requiredText(value: unknown): string | null {
   return trimmed || null;
 }
 
+function firstText(values: unknown[]): string | null {
+  for (const value of values) {
+    const text = requiredText(value);
+    if (text) return text;
+  }
+  return null;
+}
+
+function optionalStaffLine(value: unknown, max: number, label: string): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value == null || value === "") return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false, error: `${label} must be text.` };
+  const trimmed = value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > max) return { ok: false, error: `${label} is too long.` };
+  return { ok: true, value: trimmed };
+}
+
+function specialistEmptySummary(parts: {
+  specialist: string | null;
+  request: string | null;
+  reason: string | null;
+}): string | null {
+  const bits: string[] = [];
+  if (parts.specialist) bits.push(`specialist: ${parts.specialist}`);
+  if (parts.request) bits.push(parts.request);
+  if (parts.reason) bits.push(`reason: ${parts.reason}`);
+  return bits.length ? bits.join(" | ") : null;
+}
+
+function parseSpecialistEmptyExtras(record: Record<string, unknown>): { ok: true; summary: string | null } | { ok: false; error: string } {
+  const specialist = optionalStaffLine(record.specialist, 80, "specialist");
+  if (!specialist.ok) return specialist;
+  const summary = optionalStaffLine(record.summary, 600, "summary");
+  if (!summary.ok) return summary;
+  const request = optionalStaffLine(record.request, 600, "request");
+  if (!request.ok) return request;
+  if (summary.value && request.value && summary.value !== request.value) {
+    return { ok: false, error: "summary and request disagree." };
+  }
+  const reason = optionalStaffLine(record.reason, 200, "reason");
+  if (!reason.ok) return reason;
+  return {
+    ok: true,
+    summary: specialistEmptySummary({
+      specialist: specialist.value,
+      request: summary.value ?? request.value,
+      reason: reason.value,
+    }),
+  };
+}
+
 export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAlert } | { ok: false; error: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false, error: "A JSON object is required." };
   }
   const record = body as Record<string, unknown>;
-  const customer = requiredText(record.customer);
-  const jobNumber = requiredText(record.job_number);
+  const rawCustomer = requiredText(record.customer);
+  const rawJob = requiredText(record.job_number);
   const fromBot = requiredText(record.from_bot);
   const eventType = requiredText(record.event_type);
-  if (!customer) return { ok: false, error: "customer is required." };
+  const specialistEvent = Boolean(eventType && isSpecialistEmptyEvent(eventType));
+  const reference = specialistEvent ? firstText([record.reference, record.quote, record.quote_number]) : null;
+  const customer = rawCustomer ?? (specialistEvent ? reference ?? rawJob : null);
+  const jobNumber = rawJob ?? (specialistEvent ? reference ?? rawCustomer : null);
+  if (!customer) {
+    return { ok: false, error: specialistEvent ? "A customer or quote reference is required." : "customer is required." };
+  }
   if (!jobNumber) return { ok: false, error: "job_number is required." };
   if (!fromBot) return { ok: false, error: "from_bot is required." };
   if (!eventType) return { ok: false, error: "event_type is required." };
@@ -424,8 +512,25 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
     missing = items.length ? items : null;
   }
   if (!missing) return { ok: false, error: "missing must be a string or an array of strings." };
+  let specialistSummary: string | null = null;
+  if (isSpecialistEmptyEvent(eventType)) {
+    const extra = parseSpecialistEmptyExtras(record);
+    if (!extra.ok) return extra;
+    specialistSummary = extra.summary;
+  }
   if (!isCustomerEmailEvent(eventType)) {
-    return { ok: true, value: { customer, job_number: jobNumber, missing, from_bot: fromBot, event_type: eventType, customer_email: null } };
+    return {
+      ok: true,
+      value: {
+        customer,
+        job_number: jobNumber,
+        missing,
+        from_bot: fromBot,
+        event_type: eventType,
+        customer_email: null,
+        specialist_summary: specialistSummary,
+      },
+    };
   }
   const messageId = rfcMessageId(requiredText(record.email_message_id) || "");
   if (!requiredText(record.email_message_id)) return { ok: false, error: "email_message_id is required." };
@@ -458,6 +563,7 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
         summary,
         email_subject: subject.value,
       },
+      specialist_summary: null,
     },
   };
 }
@@ -501,7 +607,7 @@ function blankOutcome(
     email_message_id: email?.email_message_id ?? null,
     email_thread_id: email?.email_thread_id ?? null,
     from_address: email?.from_address ?? null,
-    summary: email?.summary ?? null,
+    summary: email?.summary ?? input.specialist_summary,
     reply_code: email ? replyCode : null,
     recipient_phones: [],
     email_subject: email?.email_subject ?? null,
@@ -518,7 +624,7 @@ function alertSms(input: ParsedAlert, replyCode: string | null): string {
     missing: input.missing,
     from_bot: input.from_bot,
     event_type: input.event_type,
-    summary: input.customer_email?.summary ?? null,
+    summary: input.customer_email?.summary ?? input.specialist_summary,
     reply_code: replyCode,
     from_address: input.customer_email?.from_address ?? null,
   });

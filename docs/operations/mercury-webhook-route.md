@@ -23,3 +23,7 @@ Raw-body hex signatures have no timestamp; durable identity/payment deduplicatio
 The safe curl smoke in `scripts/verify-mercury-webhook.mjs` uses a non-transaction `webhook.verification` event. It proves 401/401/200/200, no redirects, and the handler's response, without inserting a payment, bank credit or event or sending messages. It reads the secret only from its environment, passes the signature to curl through stdin, prints only statuses/timings, and removes its private temporary files. Unit tests separately prove transaction idempotency and invalid-signature absence of side effects.
 
 Publication is authorized by Mike's request to fix and reload the live route. On this Vercel host, a production deployment replaces the serving function; no unrelated local process is restarted. No bot-plan work is part of this repair.
+
+## Owner alert SMS
+
+`needs_review` and `reversed` deposits text `MIKE_805_SALES_SMS_NUMBER`. Signature verification on this route is unchanged. `MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED` defaults off and keeps today's owner-alert sender. Details are in [mercury-owner-alerts.md](./mercury-owner-alerts.md).

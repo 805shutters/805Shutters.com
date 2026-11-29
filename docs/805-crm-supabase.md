@@ -115,6 +115,17 @@ not these roles: `EMAIL_INTAKE_BOT_TOKEN` may `POST /api/crm/email-intake/` only
 `QUOTER_SERVICE_TOKEN` stays on the quote front door, and `FETCH_BOT_TOKEN` may
 `GET /api/crm/fetch/` only.
 
+Staff alerts are `POST /api/crm/staff-alert/` with `Authorization: Bearer <STAFF_ALERT_BOT_TOKEN>`.
+The route texts `MIKE_805_SALES_SMS_NUMBER` and `JESSICA_805_SALES_SMS_NUMBER` from the
+`TWILIO_805_*` account. Required JSON is `customer`, `job_number`, `from_bot`, `event_type`,
+and `missing`. Event types with a sale, sold, signed, signing, signature, or accepted token
+are rejected with 422. An empty specialist result uses `specialist_empty`, `specialist empty`,
+or `specialist no result`. That alert may also include `specialist` (for example Quoter, Fetch,
+or CFO), `summary` or `request`, an optional `reason`, and one customer or quote reference.
+It uses the same staff recipients and the 805 alert line. It does not text or email the customer.
+Quiet hours still hold the text until 7:00 AM Pacific. The same customer, job, missing list,
+and event type dedupe for 24 hours.
+
 Use this local readiness check after adding environment values and migrations:
 
 ```bash
