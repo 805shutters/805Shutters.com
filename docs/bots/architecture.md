@@ -1,336 +1,218 @@
 # 805 Shutters bot architecture
 
-Status: **proposed v1 contract scaffold**, not a deployed bot system. The executable
-contracts are in [`src/lib/bots/contracts.ts`](../../src/lib/bots/contracts.ts).
-This change adds schemas, routing rules and a pure balance-timer decision function;
-it does not add consumers, schedules, grants, migrations, secret values or customer
-sends. Existing HTTP payloads are not replaced by these messages.
+This is the 805 bot system: Concierge, Fetch, CRM Writer, Quote Builder, CFO, and Staff Alerts. The message shapes live in `src/lib/bots/contracts/`. Routes do not import that module. Parsing a message does not write a quote, send a text, or move money.
 
-## Boundaries
+Live behavior comes from the CRM code. Names of bots, jobs, flows, events, and environment variables follow the 805 go-live requirements. Where that note and the code disagree, this page follows the code and says so. Planned messages are not produced on `main`.
 
-- Only `805shutters/805Shutters.com` and 805 CRM Supabase project
-  `evuxqsaucmvgyuvjpqlo`. No MTS code, accounts, databases or messaging credentials.
-- Pipeline: **quote → sold → deposit → ordered → shipped → installed → balance paid**.
-  `balance_paid` is the wire spelling of balance paid. `deposit` means the required
-  deposit has been verified as received, not merely requested.
-- One customer-job Concierge; one responsibility per bot. A Concierge routes and
-  watches; it does not price, write, reconcile a ledger or send a text itself.
-- Quote Builder alone writes quote records. CRM Writer alone writes job records.
-  Fetch alone reads CRM data for bots. All other bots, including both writers and
-  financial specialists, obtain current state and read-backs through Fetch.
-- No bot sends a quote to a customer. No bot charges, transfers, refunds, disburses,
-  or otherwise moves money. Recording a verified receipt is not moving money.
-- CFO requests a link from the CRM's official payment-link system; it never calls
-  payment-provider SDKs or a customer-message tool directly. Existing CRM approval,
-  identity, exact-amount and delivery controls must remain in force.
-- Staff Alerts is the only texting bot. Recipients are fixed server-side to Mike
-  and Jessica; messages carry no arbitrary destination. Use only the complete
-  `TWILIO_805_*` set listed below. No unprefixed Twilio or legacy voice fallback in
-  the proposed bot adapter. Quiet hours remain 8 PM–7 AM America/Los_Angeles.
+Public URLs use `https://www.805shutters.com/` and a trailing slash. A POST without the slash is redirected and the body is dropped. Tokens are named here and never stored in this file.
 
-## Message identity, validation and delivery
+## Rules
 
-Every message has `version: 1`, `company: "805_shutters"`, `message_id`,
-`correlation_id`, `causation_id`, `idempotency_key`, `occurred_at`, `sender`,
-`recipient`, `job: { job_number, side_mark }`, `type` and a typed `payload`.
-Every object is strict: unknown properties and operations are rejected, not silently
-discarded. Amounts use safe nonnegative integer **USD cents**; open balances must
-be positive. ISO timestamps include a timezone. IDs are opaque identifiers, not
-credentials. Never put tokens, card data or provider credentials on the bus.
+Quote Builder is the only bot that writes quotes, and it writes drafts. The draft response has `status: "draft"` and `sent: false`.
 
-Use the CRM's full canonical 805 number, including legacy suffixes, and exact stored
-side mark. The number validator reuses `crm/quote-id.ts`; it never guesses a number
-from a customer name. Side marks may be overridden, so do not synthesize one or
-require that it contains the number. If either key is missing, or they resolve to
-different/multiple jobs, quarantine for staff review. Unnumbered jobs need an
-approved pre-quote identity contract before joining this bus; do not silently drop
-them from operational monitoring. CRM UUID resolution belongs to Fetch.
+No bot sends a quote to a customer. Quote send routes are staff routes. They are not on any bot allowlist.
 
-Write-request routes also constrain operations: Email Intake proposes order/cost/
-shipping facts; the installer proposes install marks; CFO proposes payment/link
-records and the deposit/balance-paid transitions; the official CRM may propose a
-sold transition. Staff may request reviewed job operations. The Concierge routes
-source evidence but has no write-request permission. Source producers still need
-transport authorization and evidence checks, not just one of these actor labels.
+No bot charges, refunds, transfers, or disburses money. CRM Writer may record a payment or installation invoice that an email already reported. That insert is a ledger fact. CFO may ask the CRM to send a payment link. The CRM sends it.
 
-Consumers must authenticate the transport and bind the actual caller to `sender`;
-schema parsing alone is not authorization. Validate both the outer message and
-the operation's evidence, current job ownership, stage and permissions. A valid
-payload cannot authorize a forged ledger event or a write. `replyMatches` verifies
-reply type, reversed actors, causation, correlation and **both** job keys, and
-requires Fetch to return exactly the requested field groups. Errors and missing
-records are explicit results; never substitute an empty object or cached guess.
+805 and MTS stay separate. These bots use the 805 CRM only. They do not use an MTS project, an `MTS_*` variable, a Gmail connector prefixed `mts-`, or the unprefixed `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_PHONE`, or `TWILIO_MESSAGING_SERVICE_SID`. Staff texts use the `TWILIO_805_*` set. The Writer role's table `crm_job_mts_install_links` is an 805 job table. It is not access to MTS.
 
-Use one correlation ID per workflow; causation points at the triggering message
-(a root event uses its source event ID). Persist a scoped idempotency key and payload
-hash before effects; the same key with different data is a conflict. Retries reuse
-the key. Persist action outcomes and leases so concurrent timers cannot duplicate
-writes, links or alerts. Dedupe financial actions by source ledger/request identity,
-not by timestamp. Read-back failure is `read_back_failed`, never `recorded`.
-Writers reconcile an uncertain result through Fetch before retrying an effect.
+`EMAIL_INTAKE_BOT_TOKEN`, `QUOTER_SERVICE_TOKEN`, and `FETCH_BOT_TOKEN` must differ from each other and from `CRON_SECRET` and `STAFF_ALERT_BOT_TOKEN`. Two of the three bot tokens with the same value fail closed.
 
-## Bots
+## Concierge
 
-### 1. Concierge
+Two 805 roles share this name.
 
-| Property | Contract |
+**Concierge Manager** receives one `sales_consult` appointment notice. The CRM cron `GET /api/cron/concierge-appointments/` (`*/2 * * * *`, bearer `CRON_SECRET`) posts the outbox row to `CONCIERGE_MANAGER_WEBHOOK_URL`. The body is signed with `CONCIERGE_MANAGER_WEBHOOK_SECRET`. Headers are `Content-Type`, `X-Hub-Signature-256`, `X-Concierge-Signature`, `X-Concierge-Timestamp`, `X-Concierge-Event-Id`, and `Authorization: Bearer`. The payload is `conciergeAppointmentRequestSchema`: `test`, `event_id`, `job_id`, `customer_name`, `city`, `quote_ids`, `job_number`, `side_mark`, `appointment_start` (Pacific), `appointment_start_utc`, `event_type` (`sales_consult`), `created_at`. The cron treats HTTP status as the result and does not read a body. `conciergeAppointmentResponseSchema` is the acknowledgement the Manager may return.
+
+The outbox trigger inserts a row for `crm_calendar_events.event_type = sales_consult` when the status is not canceled. Install, measure, follow_up, and block stay out. The test fire is `POST /api/crm/concierge-webhook/test/` with `CRON_SECRET`. It sends `test: true` and writes no CRM row. If either webhook variable is missing, the cron leaves the outbox queued.
+
+**Concierge bots** route one question to one specialist. That routing lives in the bots' own instructions, outside this repo. The planned messages are `conciergeSpecialistRequestSchema` and `conciergeSpecialistResponseSchema`. Specialists are Fetch, CRM Writer, Quote Builder, CFO, and Staff Alerts.
+
+When the specialist response is empty, the concierge posts `specialistEmptyEventSchema` to Staff Alerts. The wire `event_type` is `specialist empty` (the go-live check) or `specialist no result`. The go-live check writes that value with a space. Main has no producer and no constant for this event. The staff-alert route would still accept the string, because it is not a sale or signing token. Marked planned.
+
+Concierge calls no CRM RPC. It must not create a quote, allocate an 805 id, message a customer, send a quote, move money, or do a specialist's job. The appointment webhook and the cron do not create quotes.
+
+## Fetch
+
+Fetch is the read-only CRM lookup for bots.
+
+- **Input.** `GET /api/crm/fetch/?table=<name>&<one uuid filter>=<uuid>` with `Authorization: Bearer` `FETCH_BOT_TOKEN`. `fetchRequestSchema` is that query as an object. One table, one filter, nothing else.
+- **Output.** `fetchResponseSchema`: `{ table, rows }` with at most 20 rows and only the columns in `FETCH_READ_COLUMNS`.
+- **Tables.** `crm_jobs` (`id`), `crm_calendar_events` (`id`, `job_id`), `crm_quotes` (`id`, `job_id`), `crm_quote_line_items` (`id`, `quote_id`), `crm_quote_designs` (`id`, `line_item_id`), `sales_quotes` (`id`, `created_job_id`), `sales_quote_line_items` (`id`, `quote_id`), `sales_quote_designs` (`id`, `line_item_id`).
+- **RPCs.** None. The handler selects through the server service role. The database role `bot_fetch_readonly` is `SELECT` only, `NOLOGIN`, and has no `EXECUTE`.
+
+Fetch must not insert, update, or delete. It must not return `share_token`, a signature, or a service key. Those columns are not in the select list, and `fetchResponseSchema` rejects them. A recognized Fetch token on any other route is 403.
+
+The live read cannot answer a free-form question. It returns the fixed columns for one id. Stage, balance, and side mark are not a Fetch field group.
+
+## CRM Writer
+
+CRM Writer records one manufacturer or payment email onto an existing 805 job. The bot is also called Email Intake. The token is `EMAIL_INTAKE_BOT_TOKEN`.
+
+- **Input.** `POST /api/crm/email-intake/` . `crmWriterRequestSchema` is `parseEmailIntakeBody` plus the financial parsers in `src/lib/crm/email-intake/schema.ts`. Required: `message_id`, `type`, and `job_number` or `quote_id`. Types are `ORDER_CONFIRMED`, `COST`, `SHIPPED`, `DELIVERED`, `BACKORDER`, `CONTRACT_COPY`, `MEASURE_DOC`, `CUSTOMER_EMAIL`, `INSTALL_INVOICE`, `PAYMENT`. Job numbers are canonical 805 ids (`805-0172`, `805-A2K`, and the other legacy shapes). Manufacturer is Norman, Onyx, Lotus, or Sundance when present.
+- **Output.** `crmWriterOperationalResponseSchema` for the eight non-financial types (`applied`, ids, `writes`, optional `dry_run`). `crmWriterPaymentResponseSchema` and `crmWriterInvoiceResponseSchema` for the two financial types. `crmWriterResponseSchema` is the union.
+- **Route writes.** The handler uses the server service role, not `bot_crm_writer`. It updates `crm_jobs` and may write `crm_quote_bookkeeping_entries`, `crm_vendor_order_drafts`, `crm_order_cogs_emails`, `crm_shipping_notices`, `crm_activity_events`, `crm_quote_bookkeeping_payments`, and the installation-invoice audit. `PAYMENT` inserts a bookkeeping payment for a payment that already happened. It does not call the Stripe or Square reconciliation RPCs. `INSTALL_INVOICE` records the invoice amount. `BACKORDER` is logged and does not change status. `CONTRACT_COPY` and `MEASURE_DOC` are logged only.
+- **Role, when it is used as a login.** `bot_crm_writer` may `SELECT`, `INSERT`, and `UPDATE` on `crm_jobs`, `crm_calendar_events`, `crm_shipping_notices`, `crm_job_mts_install_links`, and `sales_805_appointments`. It may `SELECT` quote tables. No `DELETE`. No `EXECUTE`. The HTTP path does not open that login.
+- **RPCs.** The email-intake handler does not call one.
+
+Writer must not write a quote, send a quote, charge a card, send a payment link, or call any route except `POST /api/crm/email-intake/`. New intake type names are not in the repo. This contract does not add any.
+
+`805-TEST` is a staff-alert example. Email intake rejects it. A Writer job number has to be a real 805 id.
+
+## Quote Builder
+
+Quote Builder saves one draft through the quote front door. The token is `QUOTER_SERVICE_TOKEN`. The draft is attributed to the active `crm_profiles` row named by `QUOTER_SERVICE_ACTOR_EMAIL`. When that variable is unset, the code uses `jessica@805shutters.com`.
+
+Allowed paths, and no others:
+
+| Method | Path |
 | --- | --- |
-| Job | Watch exactly one job's stage and route questions to its responsible specialist. |
-| Trigger | Validated stage handoff, a question, an approved stage deadline, or the installed-balance timers. |
-| Inputs | Job key; `stage_handoff`; Fetch results; specialist replies; durable timer/action state. |
-| Outputs | `fetch_request`, `specialist_question`, `balance_open`, and `staff_alert` (`specialist_empty`, `stage_gap`, `balance_unpaid`). |
-| Tools / permissions | Fetch and message dispatch only; no database, quote write, SMS, payment-provider or customer-send tool. |
-| Failure mode | On specialist empty/error/timeout, persist one `specialist_empty` for that question and failed specialist. On missing/ambiguous CRM identity or unavailable Fetch, stop decisions and surface an operational failure; never infer a balance or stage. |
+| GET | `/api/crm/quote-front-door/customers/` |
+| POST | `/api/crm/quote-front-door/next-field/` |
+| POST | `/api/crm/quote-front-door/validate/` |
+| POST | `/api/crm/quote-front-door/read-back/` |
+| POST | `/api/crm/quote-front-door/draft/` |
+| POST | `/api/crm/quote-front-door/batch-next-field/` |
+| POST | `/api/crm/quote-front-door/batch-validate/` |
 
-### 2. 805 Fetch
+- **Draft input.** `quoteBuilderDraftRequestSchema`: `manufacturer`, `category`, `customer`, optional `spec`, `idempotencyKey`, and optional quote-build-v1 `schema`, `lines`, and `shipping`. Shipping is `quoteBuildShippingSchema`, which calls `parseQuoteBuildV1`. Basis is `per_line`. A shade quote cannot carry that shipping row. The same shipping object is what `POST /api/crm/sales-quotes/v2` parses for a staff session. The Quote Builder token cannot call that route.
+- **Draft output.** `quoteBuilderDraftResponseSchema`. Saved quotes are drafts with `sent: false`. A refusal is `saved: false` and `quote: null`, still with `sent: false`. When shipping is stored, the body adds `quoteBuild` totals.
+- **RPCs the front door may call.** `quote_next_required_field`, `quote_validate_tapped_value`, and `create_quote_v2_draft`. After a draft with shipping, `mutate_quote_v2_structure` and `set_sales_quote_line_price` run only for that shipping line (`isQuoteBuildShippingRpc`).
+- **Reads.** `crm_customers`, `crm_jobs`, `sales_805_appointments`, `crm_calendar_events`, `quote_category_field_sequence`, `quote_catalog_field_choice`, `sales_quotes`. The only quote update is `sales_quotes.front_door_readback` and `created_job_id` on the draft that actor saved.
+- **Role.** `bot_quote_builder` may insert and update quote tables and select job tables. No `DELETE`. No `EXECUTE`. The HTTP path still uses the service role after the token check.
 
-| Property | Contract |
-| --- | --- |
-| Job | Resolve and return CRM records for every bot, read-only. |
-| Trigger | `fetch_request` with job number, side mark and requested field groups. |
-| Inputs | `fields`: any nonempty unique selection of `job`, `stage`, `quote`, `payments`. |
-| Outputs | `fetch_result`: `found` with exactly those typed groups and a read timestamp; `not_found`; or `error`. A missing quote on an existing job is `quote: null`. |
-| Tools / permissions | Narrow read-only CRM query surface; no SQL supplied by callers, arbitrary tables, writes or customer contact fields. |
-| Failure mode | Missing job → `not_found`; ambiguous/mismatched identity → conflict; failed query → unavailable. Never report a query failure as not found or an empty record as success. |
+Quote Builder must not send a quote, mark a quote sold, call `create_mobile_quote_v2_draft`, call `quote_category_field_sequence_write`, change the field sequence, or move money. `create_mobile_quote_v2_draft` is the staff `POST /api/crm/sales-quotes/v2` path when `createdJobId` is set.
 
-The normalized `job` group can include typed order/cost/shipment records, an
-installation mark and recorded official-link references; `payments` can include
-verified receipts. Those facts allow Writer to compare expected values during
-read-back. Optional omitted facts mean unavailable/not requested, not an empty
-list or proof of absence. A Writer must fail read-back if the required fact is absent.
+## CFO
 
-### 3. CRM Writer
+CFO receives ledger facts. It does not write the CRM and it does not move money.
 
-| Property | Contract |
-| --- | --- |
-| Job | Record validated job facts and return verified record IDs. |
-| Trigger | `write_request` with evidence and an idempotency key. |
-| Inputs | Order, cost, shipping, install, externally confirmed payment, adjacent stage transition, or official payment-link record reference. |
-| Outputs | `write_result: recorded` only after Fetch verifies the written record and expected fields; then `stage_handoff` for a committed stage transition. Otherwise a typed error. |
-| Tools / permissions | Approved job-write operations and Fetch read-back; no quote authoring, raw provider calls, quote sends or money movement. |
-| Failure mode | Invalid evidence, stale stage or conflicting identity → reject before write. A failed read-back leaves the outcome unresolved and prevents downstream handoff until reconciled. Never replay a payment blindly. |
+The CRM triggers call `cfo_ledger.enqueue`. That function reads Vault names `cfo_ledger_webhook_url` and `cfo_ledger_webhook_secret`. If either is missing, it returns and the CRM write still commits. The POST is queued by `pg_net` after commit. Headers are `Content-Type`, `x-ledger-secret`, `x-ledger-signature`, `X-Hub-Signature-256` (`sha256=` plus the hex HMAC of the exact posted JSON text), and `Authorization: Bearer`. Bots must not call `cfo_ledger.enqueue`. Execute is revoked from `public`, `anon`, `authenticated`, and `service_role`.
 
-### 4. Quote Builder
+`cfoLedgerRequestSchema` is the four trigger payloads:
 
-| Property | Contract |
-| --- | --- |
-| Job | Turn priced lines supplied by quoters into a draft quote. |
-| Trigger | `quote_draft_request` from an authenticated quoter. |
-| Inputs | Job key and nonempty priced lines: line ID, description, quantity, USD unit price and pricing-source reference. |
-| Outputs | `quote_draft_result: draft` with draft quote ID, or a typed error. Answers quote questions within this responsibility using Fetch. |
-| Tools / permissions | Scoped quote-write operations and Fetch. No repricing by guess, job mutation, customer send or payment tool. |
-| Failure mode | Missing/invalid pricing, duplicate/conflicting line identity, stale inputs or uncertain write → fail and reconcile, never fabricate a line or return a sent quote. |
-
-### 5. CFO / 805 Financial
-
-| Property | Contract |
-| --- | --- |
-| Job | Reconcile the deposit and balance stages against the CRM ledger. |
-| Trigger | Verified `ledger_event`, `balance_open` (human label **BALANCE OPEN**), or a financial specialist question. |
-| Inputs | Ledger identity, job key, amount due from Fetch and event provenance; never a model-estimated amount. |
-| Outputs | `payment_link_request` to the official CRM system; `write_request` to record the resulting link or verified payment/stage; `financial_mismatch` to Staff Alerts for Mike and Jessica. |
-| Tools / permissions | Fetch, validated CRM link request and CRM Writer dispatch only. No provider credentials, direct database changes or fund movement. |
-| Failure mode | Identity, amount, currency, duplicate or freshness mismatch → flag Mike (with Jessica copied), stop link work and require reconciliation. A paid balance suppresses link creation. Uncertain link creation is looked up before any retry. |
-
-### 6. Staff Alerts
-
-| Property | Contract |
-| --- | --- |
-| Job | Deliver staff-only alert texts on the dedicated 805 line. |
-| Trigger | A validated `staff_alert` event. |
-| Inputs | `specialist_empty`, `balance_unpaid`, approved `stage_gap`, or `financial_mismatch`, always with the job key. |
-| Outputs | `staff_delivery` with separate Mike/Jessica outcomes: held, accepted, delivered, failed, unknown or deduped. Provider acceptance is not delivery. |
-| Tools / permissions | Dedicated 805 SMS adapter; fixed server-side recipients; persistent alert queue and delivery receipts. No customer recipient or payment/quote tool. |
-| Failure mode | Quiet hours → hold until 7 AM PT. Invalid/incomplete dedicated configuration → fail closed. Partial or uncertain send → reconcile each recipient without duplicating the successful send. No fallback account/channel. |
-
-## A. Concierge → specialist
-
-| Current stage | Responsible specialist | Typical question |
+| `event_type` | When | `amount_kind` |
 | --- | --- | --- |
-| quote | Quote Builder | Is the priced draft ready? |
-| sold | CFO | What deposit is still required? |
-| deposit | CFO | Is the deposit reconciled and the job cleared for ordering? |
-| ordered | CRM Writer | Has the manufacturer order/cost been recorded? |
-| shipped | CRM Writer | What shipping or installation fact is recorded? |
-| installed | CFO | Is the remaining balance open? |
-| balance paid | CFO | Does the ledger reconcile to zero due? |
+| `quote_sold` | A quote first becomes a recorded sale (`sold` through `paid`, or `signed_at` set). Later status moves do not fire again. | `quote_total` |
+| `payment_closed` | `meta.payment_progress.closed` flips to true. | `balance_due` |
+| `bookkeeping_payment` | A row is inserted in `crm_quote_bookkeeping_payments`. | `payment_amount` |
+| `stripe_allocation` | A row is inserted in `crm_stripe_allocations`. | `payment_amount` |
 
-The stage table is `STAGE_SPECIALIST`. Questions outside that specialist's job need
-an explicit future routing extension, not permission expansion. The Concierge
-supplies the question, stage and deadline; the specialist reads through Fetch and
-returns an evidence-backed `answered` result or explicit `empty` / `error`.
-The dispatcher synthesizes a `timeout` result at the stored deadline if no valid
-reply arrived. Blank answers are invalid and take the empty path. Late replies
-cannot cause a second alert or reopen a completed question.
+The payloads carry quote id, job id, quote number, customer name, amounts, and Stripe ids. They do not carry phone, email, or address. `cfoLedgerResponseSchema` is `{ received: true, event_type }`. Enqueue does not read it.
 
-All three failure paths emit **`event_type: specialist_empty`** with envelope job
-number/side mark and payload stage, question, specialist, question ID and reason.
-The alert is to **both Mike and Jessica**. Dedupe by job + question ID + specialist,
-so one timeout and a late error do not send twice. Sanitize the question before SMS:
-no prices, phone numbers or card details; keep full restricted context in CRM audit
-data and include a CRM link if the safe summary needs truncation. The typed event
-defines semantics; a separate adapter must supply the legacy staff-alert wire fields.
+The go-live note lists recorded sales, bookkeeping payments, and Stripe allocations. The code also emits `payment_closed`. This page includes it because the trigger is on `main`.
+
+The planned balance path is below. It is not a ledger webhook and it is not on `main`.
+
+## Staff Alerts
+
+Staff Alerts texts Mike and Jessica. It is a CRM route, not a writer.
+
+- **Input.** `POST /api/crm/staff-alert/` with `STAFF_ALERT_BOT_TOKEN`. `staffAlertRequestSchema` is `parseStaffAlertBody`, then the handler's sale and signing rejection. Required: `customer`, `job_number`, `from_bot`, `event_type`, `missing`. When `event_type` normalizes to `customer email`, the body also needs `email_message_id`, `from_address`, and `summary` (600 characters). Optional: `email_thread_id`, `email_subject`.
+- **Output.** `staffAlertResponseSchema`: `{ status: "sent", id, sids }`, `{ status: "held", id, deliver_at }`, `{ status: "deduped", id }`, `{ status: "rejected", id, error }`, or `{ status: "failed", id, error }`.
+- **Recipients.** `MIKE_805_SALES_SMS_NUMBER` and `JESSICA_805_SALES_SMS_NUMBER`. The route texts both. The body cannot choose a phone. Both sends must succeed.
+- **Quiet hours.** 8:00 PM through 6:59 AM America/Los_Angeles. 7:00 AM sends. Held rows go out from `GET /api/cron/staff-alerts/` at `0 14,15 * * *` UTC, bearer `CRON_SECRET`. The claim function `claim_due_crm_staff_alerts` is service role. Bots do not call it.
+- **Dedupe.** The same customer, job, missing list, event, and email id is `deduped` for 24 hours.
+- **SMS configuration.** `TWILIO_805_ACCOUNT_SID`, `TWILIO_805_AUTH_TOKEN`, `TWILIO_805_MESSAGING_SERVICE_SID`, `TWILIO_805_FROM_PHONE`. If any one of the four is set, all four must be valid. The account SID matches `^AC[0-9a-f]{32}$`. The messaging service SID must start with the prefix checked in `src/lib/crm/staff-alert.ts`. The from-number must not be the owner-alert sender. When none of the four are set, the code falls back to `VOICE_805_STAFF_SMS_ACCOUNT_SID`, `VOICE_805_STAFF_SMS_AUTH_TOKEN`, `VOICE_805_STAFF_SMS_MESSAGING_SERVICE_SID`, and `VOICE_805_STAFF_SMS_FROM`.
+- **Replies.** `POST /api/twilio/805-staff-sms/inbound/` checks `X-Twilio-Signature` with `TWILIO_805_AUTH_TOKEN`. Optional pin: `TWILIO_805_STAFF_SMS_INBOUND_URL`. A staff reply to a customer-email alert is emailed by the CRM through `RESEND_API_KEY` (from `RESEND_FROM`, else `BOOKING_EMAIL_FROM`). That send is the CRM, not the alert bot.
+
+Staff Alerts must not text a customer, text a sale or a contract signing, send a quote, or send a payment link. Event types whose tokens include sale, sold, signed, signing, signature, or accepted are rejected, unless a payment token (`payment`, `paid`, `deposit`) sits next to a sale token. The Quote Builder token on this route is 403.
+
+## A. Concierge to a specialist, then an empty result
+
+The appointment webhook is live. The specialist handoff is planned.
 
 ```mermaid
 sequenceDiagram
-    participant C as Job Concierge
-    participant S as Stage specialist
-    participant F as 805 Fetch
-    participant A as Staff Alerts
-    participant M as Mike and Jessica
-    C->>S: specialist_question (job key, stage, question, deadline)
-    S->>F: fetch_request (job key, fields)
-    F-->>S: found / not_found / error
-    alt Evidence-backed answer
-        S-->>C: specialist_result answered
-    else Empty, error, or deadline elapsed
-        C->>A: specialist_empty (job, stage, question, specialist, reason)
-        Note over A: Dedupe; hold during 8 PM–7 AM PT
-        A->>M: Dedicated 805 staff text
-        A-->>C: staff_delivery (one status per recipient)
-    end
+  participant CRM
+  participant Manager as Concierge Manager
+  participant Concierge
+  participant Specialist
+  participant Alerts as Staff Alerts
+  participant Staff as Mike and Jessica
+  CRM->>Manager: sales_consult appointment webhook
+  Note over Concierge,Specialist: Planned. Not produced on main.
+  Concierge->>Specialist: specialist_request
+  alt Specialist returns a result
+    Specialist-->>Concierge: specialist_response empty false
+  else Specialist comes back empty
+    Specialist-->>Concierge: specialist_response empty true
+    Concierge->>Alerts: event_type specialist empty
+    Alerts->>Staff: Text both numbers, or hold until 7:00 AM Pacific
+  end
 ```
 
-## B. Installed job with unpaid balance: exactly two actions
+## B. Unpaid balance, planned
 
-1. CRM Writer records a verified installation and emits the installed handoff after
-   read-back. Persist this installation cycle's timestamp and workflow identity.
-2. At **installed +24 elapsed hours**, Concierge requests fresh stage and payments
-   from Fetch. If zero due, stop. If still installed with positive due, persist and
-   send exactly one **BALANCE OPEN** to CFO with CRM amount due and ledger reference.
-3. CFO fetches again to verify identity, amount and currency. If it still agrees,
-   request one balance link through the official CRM system. Any customer delivery
-   remains governed by that system's approval flow; this scaffold sends nothing.
-   CFO sends its returned link-record reference to CRM Writer, which records the
-   reference and performs Fetch read-back. A link is never evidence of payment.
-4. At **BALANCE OPEN +another 24 elapsed hours**, Concierge checks fresh payments.
-   If still unpaid and installed, emit one `balance_unpaid` to Staff Alerts. Persist
-   that action even if delivery is held by quiet hours. If paid, stop. **No other
-   balance nudges, repeat links, daily reminders or automatic collection attempts.**
+This path is not on `main` and it is not the go-live 24-hour item. Draft PR 134, not merged, queues staff alerts when a job has no quote sent after 24 hours or a sale has no manufacturer order after 24 hours. That draft is a different flow. Do not treat it as `balance_unpaid_24h`.
 
-Use elapsed time, not calendar dates, through DST. If the first check ran late, the
-second waits a full 24 hours after that actual BALANCE OPEN. `nextBalanceAction`
-tests these rules but is pure; the runtime must atomically claim the action and
-persist state/outbox together. Never advance the timer on a failed/unknown Fetch
-read. A payment arriving between check and link execution must be rechecked by CRM
-and suppress the link. Reinstall/reopen events must not reset the workflow without
-an explicit staff decision. Generic `stage_gap` excludes installed and balance paid
-so it cannot create extra unpaid-balance reminders.
+The unpaid-balance path:
+
+1. Concierge sends `balanceOpenEventSchema` (`event: "BALANCE_OPEN"`) to CFO. This is not a staff text and not a `cfo_ledger` event.
+2. CFO sends `paymentLinkRequestedEventSchema` (`event: "payment_link_requested"`, `purpose: "balance"`) to the CRM. The CRM sends the customer link through the staff payment-link routes: `POST /api/crm/quotes/[id]/payment-link/` and `POST /api/crm/sales-quotes/[id]/payment-link/`. Both require a staff session and call `sendQuotePaymentLinkToCustomer` or `sendSalesQuotePaymentLinkToCustomer`. The bot does not receive a URL to forward. `paymentLinkRequestedResponseSchema` is `{ accepted: true, sender: "crm", quote_id }`.
+3. If the balance is still unpaid 24 hours after that request, Concierge posts `balanceUnpaid24hEventSchema` (`event_type: "balance_unpaid_24h"`, `hours_unpaid: 24`) to Staff Alerts. Mike and Jessica get that text. The payment link was the customer message. This staff text is the follow-up after the wait.
 
 ```mermaid
 sequenceDiagram
-    participant W as CRM Writer
-    participant C as Job Concierge
-    participant F as 805 Fetch
-    participant CFO as CFO
-    participant CRM as Official CRM payment-link system
-    participant A as Staff Alerts
-    W->>C: installed handoff after read-back
-    Note over C: Wait 24 hours
-    C->>F: Read stage and payments
-    F-->>C: Current amount due
-    alt Positive balance and still installed
-        C->>CFO: BALANCE OPEN once
-        CFO->>F: Recheck ledger and amount
-        CFO->>CRM: payment_link_request
-        CRM-->>CFO: created record reference / error
-        CFO->>W: Record official link reference
-        W->>F: Read back recorded reference
-        Note over C: Wait another 24 hours from BALANCE OPEN
-        C->>F: Recheck payments
-        alt Still unpaid
-            C->>A: balance_unpaid once for Mike and Jessica
-        end
-    end
+  participant Concierge
+  participant CFO
+  participant CRM as CRM payment-link routes
+  participant Customer
+  participant Alerts as Staff Alerts
+  participant Staff as Mike and Jessica
+  Note over Concierge,Staff: Planned. Not produced on main.
+  Concierge->>CFO: BALANCE_OPEN
+  CFO->>CRM: payment_link_requested
+  Note over CFO,CRM: CFO does not send the link and does not move money
+  CRM->>Customer: Official payment-link email or text
+  Note over Concierge: 24 hours later, balance still unpaid
+  Concierge->>Alerts: balance_unpaid_24h
+  Alerts->>Staff: Text both numbers
 ```
 
-## C. Stage handoffs and gaps
+## Environment names
 
-| Handoff | Who fires / evidence | Who records | Who acts after read-back |
-| --- | --- | --- | --- |
-| quote → sold | Staff's accepted sale in the official CRM; no bot sends or signs a quote | CRM Writer records the job-stage fact; quote changes remain Quote Builder's responsibility | Concierge routes deposit reconciliation to CFO |
-| sold → deposit | Verified ledger receipt; CFO reconciles required deposit through Fetch | CRM Writer records the receipt and deposit stage, deduped by ledger source | Concierge routes the verified order evidence when available; it never places an order |
-| deposit → ordered | Email Intake or staff provides manufacturer order confirmation | CRM Writer records order reference, time and confirmed cost evidence | Concierge watches ordered stage |
-| ordered → shipped | Email Intake or staff provides shipping evidence | CRM Writer records shipping fact and stage | Concierge watches shipped stage |
-| shipped → installed | Installer or staff verifies completed installation | CRM Writer records install mark/time and stage | Concierge starts the single balance workflow |
-| installed → balance paid | Verified final receipt; CFO reconciles zero due through Fetch | CRM Writer records the receipt and balance-paid stage | Concierge closes timers and stops nudges |
+These are names the code reads. This page does not say which are set in production.
 
-Emit `stage_handoff` only after the stage write has been read back. All transitions
-are adjacent and compare against the existing stage; skipped/backward transitions
-require explicit staff reconciliation, not an invented transition. Normal sale and
-signing events are not staff-alert events.
-
-A gap is a job whose stage age reaches its **approved** limit without the required
-handoff evidence. Stage limits for quote, sold, deposit, ordered and shipped are
-not supplied by this request: leave them unset/disabled, never invent defaults.
-Once approved, `stage_gap` requires stage entry time, check time and positive limit.
-Deduplicate per stage-entry cycle and policy; retries are not additional nudges.
-The older unmerged escalation proposal in PR #134 is separate: its 24-hour quote
-and manufacturer-order checks must not be mistaken for all pipeline stage SLAs.
-
-## Contract inventory
-
-| Message type | Sender → recipient | Required meaning |
-| --- | --- | --- |
-| `specialist_question` / `specialist_result` | Concierge ↔ mapped specialist | Stage question/deadline; evidenced answer or empty/error/timeout |
-| `fetch_request` / `fetch_result` | Bot ↔ Fetch | Job key + field groups; typed record/not found/error |
-| `write_request` / `write_result` | Authorized producer ↔ CRM Writer | Bounded job operation with evidence; verified record ID/error |
-| `quote_draft_request` / `quote_draft_result` | Quoter ↔ Quote Builder | Priced lines; draft ID/error only |
-| `ledger_event` | Trusted CRM adapter → CFO | Normalized sold/deposit/balance/adjustment with ledger reference |
-| `balance_open` | Concierge → CFO | Installed timestamp, 24-hour check, positive CRM amount due |
-| `payment_link_request` / `payment_link_result` | CFO ↔ official CRM system | Exact quote/ledger/expected amount; official link-record ID/error |
-| `stage_handoff` | CRM Writer → Concierge | Adjacent recorded transition and evidence |
-| `staff_alert` / `staff_delivery` | Concierge or CFO ↔ Staff Alerts | Fixed-recipient typed event; independent Mike/Jessica status |
-
-External actors (`crm`, `staff`, `quoter`, `email_intake`, `installer`) identify
-authenticated event sources, not new bots with broad CRM permissions. Record
-schemas are normalized field groups, not raw database rows. An adapter is required
-to map each source and verify each evidence reference.
-
-## Existing surfaces and integration work still required
-
-This assessment is based on repository `main` at `119673ce`, not a live credential
-or registration audit. This PR does not change any surface listed here.
-
-| Existing source | What is present | What must be integrated before launch |
-| --- | --- | --- |
-| `src/lib/crm/bot-single-writers.ts`, `/api/crm/fetch/` | Scoped Fetch reads using UUID filters | Resolve number + side mark; typed stage/ledger balances; read-back of write/link records. Current allowlist cannot satisfy the full contract. |
-| `src/lib/crm/email-intake.ts`, `email-intake/` | Writer intake for orders, costs, shipping and financial records | Map typed requests, install/stage/link records, idempotent read-back. Existing implementation also updates quote bookkeeping columns: reconcile that ownership with Quote Builder before enforcing the proposed strict boundary. |
-| `src/lib/crm/quoter-service-auth.ts` | Quote Builder token and allowed front-door routes | A draft-only bus adapter; transport identity and deny customer sends explicitly. |
-| `supabase/migrations/20261128120000_cfo_ledger_webhook_triggers.sql` | CFO ledger webhook events | Validate signature, normalize existing event payloads and use Fetch for current balances; do not mistake bus `ledger_event` for SQL's wire format. |
-| `/api/crm/quotes/[id]/card-payment-link/`, `docs/mobile-payment-links.md` | Official staff-authenticated payment-link flow with customer delivery effects | A narrowly authorized CFO request adapter/approval step; existing bot token is not entitled to call it. Never bypass confirmation or use this route as a harmless preview. |
-| `src/lib/crm/staff-alert.ts`, `/api/crm/staff-alert/` | Fixed staff recipients, generic event handling and quiet-hour queue | Map `specialist_empty` and other bus payloads to required legacy fields; safe SMS rendering, per-recipient reconciliation and strict `TWILIO_805_*` configuration. The existing route accepts generic event names but does not consume this bus envelope. |
-| `supabase/migrations/20261129140000_bot_single_writer_roles.sql` | Narrow bot role scaffolding | Review grants and pending function hardening before login; this PR creates no login or grants. |
-
-### Verified configuration names only
-
-These names exist in the cited repo implementations; **no new environment names
-are proposed**. Listing a name does not assert it is configured in Production.
-
-| Component | Existing names |
+| Bot or route | Names |
 | --- | --- |
-| Fetch | `FETCH_BOT_TOKEN` |
 | CRM Writer | `EMAIL_INTAKE_BOT_TOKEN` |
-| Quote Builder | `QUOTER_SERVICE_TOKEN` |
-| Staff alert authentication | `STAFF_ALERT_BOT_TOKEN` |
-| Dedicated 805 SMS (all required) | `TWILIO_805_ACCOUNT_SID`, `TWILIO_805_AUTH_TOKEN`, `TWILIO_805_MESSAGING_SERVICE_SID`, `TWILIO_805_FROM_PHONE` |
-| Fixed staff recipients | `MIKE_805_SALES_SMS_NUMBER`, `JESSICA_805_SALES_SMS_NUMBER` |
-| Existing cron authentication | `CRON_SECRET` |
-| CFO Supabase Vault entries (not environment variables) | `cfo_ledger_webhook_url`, `cfo_ledger_webhook_secret` |
+| Fetch | `FETCH_BOT_TOKEN` |
+| Quote Builder | `QUOTER_SERVICE_TOKEN`, optional `QUOTER_SERVICE_ACTOR_EMAIL` |
+| Staff Alerts | `STAFF_ALERT_BOT_TOKEN`, `TWILIO_805_ACCOUNT_SID`, `TWILIO_805_AUTH_TOKEN`, `TWILIO_805_MESSAGING_SERVICE_SID`, `TWILIO_805_FROM_PHONE`, `MIKE_805_SALES_SMS_NUMBER`, `JESSICA_805_SALES_SMS_NUMBER`, optional `TWILIO_805_STAFF_SMS_INBOUND_URL` |
+| Staff-alert fallback, only when no `TWILIO_805_*` value is set | `VOICE_805_STAFF_SMS_ACCOUNT_SID`, `VOICE_805_STAFF_SMS_AUTH_TOKEN`, `VOICE_805_STAFF_SMS_MESSAGING_SERVICE_SID`, `VOICE_805_STAFF_SMS_FROM` |
+| Customer reply email after a staff text | `RESEND_API_KEY`, `RESEND_FROM` or `BOOKING_EMAIL_FROM` |
+| Concierge Manager | `CONCIERGE_MANAGER_WEBHOOK_URL`, `CONCIERGE_MANAGER_WEBHOOK_SECRET` |
+| Crons and the concierge test route | `CRON_SECRET` |
+| CFO Vault rows, not Vercel variables | `cfo_ledger_webhook_url`, `cfo_ledger_webhook_secret` |
 
-The existing staff sender has a dedicated voice-account fallback; the proposed bot
-adapter must reject missing `TWILIO_805_*` instead of using that fallback. Other
-bots' own vault setting names, dispatcher URLs, timeout settings and new scheduler
-names are unconfirmed and intentionally absent. Store secrets only in the appropriate
-Vercel production environment or actual bot vault; never in these contracts.
+Bot-side setting names for those same values are not in this repo. Database login passwords for `bot_crm_writer`, `bot_quote_builder`, and `bot_fetch_readonly` are not in this repo. The roles exist as `NOLOGIN`.
 
-## Open decisions for Mike
+`crm_create_commission_payment_batch` is still executable by `PUBLIC`. None of these bots may call it. Locking that function is a separate migration and is not part of this contract.
 
-1. Approve each non-balance stage's time limit and the specialist response timeout.
-2. Confirm the job number/side-mark policy for jobs with no draft or missing side mark;
-   retain an explicit staff exception queue until there is a supported identity.
-3. Confirm how CFO's one payment-link request enters the official CRM approval flow
-   and who authorizes any customer delivery. No extra nudges are allowed.
-4. Confirm deployment identities/endpoints for the external bots and resolve ownership
-   of existing quote-stored job facts before enabling consumers. Do not guess their
-   vault variable names or grant broad service access as a workaround.
+## Contract names
+
+`quoteBuildShippingSchema` reuses `parseQuoteBuildV1` for the shipping field.
+
+`conciergeAppointmentRequestSchema`
+`conciergeAppointmentResponseSchema`
+`conciergeSpecialistRequestSchema`
+`conciergeSpecialistResponseSchema`
+`fetchRequestSchema`
+`fetchResponseSchema`
+`crmWriterRequestSchema`
+`crmWriterOperationalResponseSchema`
+`crmWriterPaymentResponseSchema`
+`crmWriterInvoiceResponseSchema`
+`crmWriterResponseSchema`
+`quoteBuilderDraftRequestSchema`
+`quoteBuilderDraftResponseSchema`
+`cfoLedgerRequestSchema`
+`cfoLedgerResponseSchema`
+`staffAlertRequestSchema`
+`staffAlertResponseSchema`
+`specialistEmptyEventSchema`
+`balanceOpenEventSchema`
+`paymentLinkRequestedEventSchema`
+`paymentLinkRequestedResponseSchema`
+`balanceUnpaid24hEventSchema`
