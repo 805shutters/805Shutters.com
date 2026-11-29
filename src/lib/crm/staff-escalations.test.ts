@@ -27,18 +27,20 @@ it("guards the real route and schedules an hourly trailing-slash URL", async () 
   expect((await GET(request())).status).toBe(401);
   expect((await GET(request("wrong"))).status).toBe(401);
   const config = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons: { path: string; schedule: string }[] };
-  expect(config.crons).toContainEqual({ path: "/api/cron/escalations/", schedule: "0 * * * *" });
-  for (const retired of [
-    "stripe-payments",
-    "square-payments",
-    "stripe-payment-alerts",
-    "ken-payment-review",
-    "overdue-alerts",
-    "weekly-sales",
-    "installation-invoices",
-  ]) {
-    expect(config.crons.find((cron) => cron.path.includes(retired))).toBeUndefined();
-  }
+  expect(config.crons).toEqual([
+    { path: "/api/cron/escalations/", schedule: "0 * * * *" },
+    { path: "/api/cron/signed-quote-sms/", schedule: "*/2 * * * *" },
+    { path: "/api/cron/appointment-reminders/", schedule: "0 2,3 * * *" },
+    { path: "/api/cron/order-cogs/", schedule: "*/10 * * * *" },
+    { path: "/api/cron/google-contacts/", schedule: "*/5 * * * *" },
+    { path: "/api/cron/indexnow", schedule: "45 18 * * 1" },
+    { path: "/api/cron/booking-outbox/", schedule: "* * * * *" },
+    { path: "/api/cron/concierge-appointments/", schedule: "*/2 * * * *" },
+    { path: "/api/cron/installer-delivery/", schedule: "*/3 * * * *" },
+    { path: "/api/cron/customer-signed-contract-email/", schedule: "*/3 * * * *" },
+    { path: "/api/cron/in-house-payments/", schedule: "17 * * * *" },
+    { path: "/api/cron/staff-alerts/", schedule: "0 14,15 * * *" },
+  ]);
 });
 it("does not query CRM before authorization", async () => {
   const { deps } = harness();

@@ -3,6 +3,11 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 const db = new PGlite();
+const triggerFunctions = [
+  "crm_capture_installer_revision",
+  "crm_fulfillment_scope_event",
+  "crm_task_business_event",
+];
 const signature = "public.crm_create_commission_payment_batch(text,date,date,numeric,text,text,jsonb,jsonb)";
 const migration = readFileSync("supabase/migrations/20261129150100_crm_function_execution_guards.sql", "utf8");
 const original = readFileSync("supabase/migrations/20260621010000_create_partner_payment_allocations.sql", "utf8");
@@ -145,6 +150,27 @@ it("preserves authenticated quote helpers and their authentication checks", asyn
   } finally {
     await db.exec("reset role");
     await db.query("select set_config('request.jwt.claim.sub', '', false)");
+  }
+});
+
+it("locks the commission function and leaves the three trigger functions executable", () => {
+  const executable = migration.replace(/--.*$/gm, "");
+  expect(executable).toContain("revoke all on function public.crm_create_commission_payment_batch(");
+  expect(executable).toContain("from public, anon, authenticated");
+  expect(executable).toContain("grant execute on function public.crm_create_commission_payment_batch(");
+  expect(executable).toContain("to service_role");
+  expect(executable).toContain("revoke all on function public.claim_crm_feedback_request(uuid, integer, text, text)");
+  for (const name of triggerFunctions) expect(executable).not.toContain(name);
+  for (const file of [
+    "20260905011000_crm_owned_actions_and_report_history.sql",
+    "20260905020000_crm_fulfillment_and_service_visits.sql",
+  ]) {
+    const sql = readFileSync(`supabase/migrations/${file}`, "utf8");
+    for (const name of triggerFunctions) {
+      if (!sql.includes(`function public.${name}()`)) continue;
+      expect(sql).toContain(`function public.${name}() returns trigger`);
+      expect(sql).toContain(`execute function public.${name}()`);
+    }
   }
 });
 

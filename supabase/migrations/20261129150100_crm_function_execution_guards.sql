@@ -1,7 +1,11 @@
 -- 805 only. Apply after Mike confirms; keep bot roles NOLOGIN until reviewed.
+-- Timestamp sorts after 20261129140000_bot_single_writer_roles.sql.
 -- This SECURITY DEFINER function records commission payments. Only the
 -- authenticated server may invoke it; granting service_role alone did not
 -- remove PostgreSQL's default PUBLIC EXECUTE or Supabase's explicit grants.
+-- crm_capture_installer_revision, crm_fulfillment_scope_event, and
+-- crm_task_business_event are trigger functions. Their EXECUTE grants stay
+-- unchanged so the table owner can still fire them.
 revoke all on function public.crm_create_commission_payment_batch(
   text, date, date, numeric, text, text, jsonb, jsonb
 ) from public, anon, authenticated;
