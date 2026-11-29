@@ -43,7 +43,7 @@ beforeAll(async () => {
     create function public.crm_create_commission_payment_batch(
       p_recipient text, p_paid_on date, p_period_month date, p_amount numeric,
       p_note text, p_created_by_email text, p_meta jsonb, p_allocations jsonb
-    ) returns uuid language plpgsql security definer set search_path = public as $$
+    ) returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
     begin
       return '00000000-0000-4000-8000-000000000001'::uuid;
     end $$;
@@ -51,7 +51,7 @@ beforeAll(async () => {
     create function public.claim_crm_feedback_request(
       p_request_id uuid, p_revision integer, p_claimed_by text, p_company_scope text
     ) returns setof public.crm_feedback_requests
-    language plpgsql security definer set search_path = public as $$
+    language plpgsql security definer set search_path = public, pg_temp as $$
     begin
       return;
     end $$;
@@ -148,13 +148,16 @@ it("sorts last and only revokes the two RPCs", () => {
   expect(executable).toContain(`revoke all on function ${claim}`);
   expect(executable).toContain(`grant execute on function ${claim}`);
   expect(executable).toContain("to service_role");
+  expect(executable).toContain("set search_path = public");
+  expect(executable).toContain("crm_create_commission_payment_batch");
+  expect(executable).toContain("claim_crm_feedback_request");
   expect(executable).not.toMatch(/crm_capture_installer_revision|crm_fulfillment_scope_event|crm_task_business_event/);
-  expect(executable).not.toMatch(/\b(drop|truncate|insert|update|delete|alter)\b/i);
-  expect(executable).not.toMatch(/search_path|password|login/i);
+  expect(executable).not.toMatch(/\b(drop|truncate|insert|update|delete)\b/i);
+  expect(executable).not.toMatch(/\balter\s+(table|role|schema)\b/i);
+  expect(executable).not.toMatch(/password|login/i);
   expect(migration).toContain("crm_capture_installer_revision()");
   expect(migration).toContain("crm_fulfillment_scope_event()");
   expect(migration).toContain("crm_task_business_event()");
-  expect(migration).toContain("search_path is already set");
 });
 
 it("leaves the commission and feedback RPCs executable by service_role only", async () => {
@@ -197,7 +200,10 @@ it("keeps trigger functions on their existing grants and still runs them", async
     expect(row.proconfig?.some((setting) => setting.startsWith("search_path="))).toBe(true);
   }
   const rpcRows = rows.filter((row) => row.proname === "claim_crm_feedback_request" || row.proname === "crm_create_commission_payment_batch");
-  expect(rpcRows.every((row) => row.proconfig?.some((setting) => setting.startsWith("search_path=")))).toBe(true);
+  expect(rpcRows.map((row) => row.proconfig)).toEqual([
+    ["search_path=public, pg_temp"],
+    ["search_path=public, pg_temp"],
+  ]);
   await expect(db.query("select public.crm_capture_installer_revision()")).rejects.toThrow(/trigger/i);
   await asRole("anon", () => db.exec("update public.crm_installer_forms set touched = 1"));
   await asRole("anon", () => db.exec("update public.crm_fulfillment_scopes set touched = 1"));
@@ -225,4 +231,84 @@ it("can be applied twice without widening the RPC grants", async () => {
     service_role: true,
     public: false,
   });
+  expect(rows.filter((row) => row.proname !== "claim_crm_feedback_request" && row.proname !== "crm_create_commission_payment_batch").map((row) => row.proconfig)).toEqual(
+    triggerGrantsBefore.map((row) => row.proconfig),
+  );
+});
+
+it("sets search_path on locked functions that do not have one and leaves a trigger unset", async () => {
+  const fresh = new PGlite();
+  try {
+    await fresh.exec(`
+      create role anon;
+      create role authenticated;
+      create role service_role;
+      create table public.crm_feedback_requests (id uuid primary key);
+      create function public.crm_create_commission_payment_batch(
+        p_recipient text, p_paid_on date, p_period_month date, p_amount numeric,
+        p_note text, p_created_by_email text, p_meta jsonb, p_allocations jsonb
+      ) returns uuid language plpgsql security definer as $$
+      begin
+        return '00000000-0000-4000-8000-000000000001'::uuid;
+      end $$;
+      create function public.claim_crm_feedback_request(
+        p_request_id uuid, p_revision integer, p_claimed_by text, p_company_scope text
+      ) returns setof public.crm_feedback_requests language plpgsql security definer as $$
+      begin
+        return;
+      end $$;
+      create function public.crm_task_business_event()
+      returns trigger language plpgsql security definer as $$
+      begin
+        return new;
+      end $$;
+      grant execute on function ${commission} to public, anon, authenticated;
+      grant execute on function ${claim} to public, anon, authenticated;
+      grant execute on function public.crm_task_business_event() to public, anon, authenticated, service_role;
+    `);
+    await fresh.exec(migration);
+    const rows = await fresh.query<GrantRow>(`
+      select p.proname,
+             has_function_privilege('anon', p.oid, 'execute') as anon,
+             has_function_privilege('authenticated', p.oid, 'execute') as authenticated,
+             has_function_privilege('service_role', p.oid, 'execute') as service_role,
+             exists (
+               select 1 from aclexplode(p.proacl) as acl
+               where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+             ) as public,
+             p.proconfig
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname in (
+          'crm_create_commission_payment_batch',
+          'claim_crm_feedback_request',
+          'crm_task_business_event'
+        )
+      order by p.proname
+    `);
+    expect(rows.rows.find((row) => row.proname === "claim_crm_feedback_request")).toMatchObject({
+      anon: false,
+      authenticated: false,
+      service_role: true,
+      public: false,
+      proconfig: ["search_path=public"],
+    });
+    expect(rows.rows.find((row) => row.proname === "crm_create_commission_payment_batch")).toMatchObject({
+      anon: false,
+      authenticated: false,
+      service_role: true,
+      public: false,
+      proconfig: ["search_path=public"],
+    });
+    expect(rows.rows.find((row) => row.proname === "crm_task_business_event")).toMatchObject({
+      anon: true,
+      authenticated: true,
+      service_role: true,
+      public: true,
+      proconfig: null,
+    });
+  } finally {
+    await fresh.close();
+  }
 });
