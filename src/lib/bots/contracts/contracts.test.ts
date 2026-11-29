@@ -46,6 +46,8 @@ const readBack = {
 };
 
 const appointment = {
+  customer_key: "805:ada lovelace",
+  calendar_event_ids: [],
   test: false,
   event_id: "event-1",
   job_id: JOB,
@@ -135,8 +137,8 @@ describe("805 bot contracts", () => {
 
   it("parses and rejects the Concierge Manager appointment", () => {
     expect(conciergeAppointmentRequestSchema.parse(appointment).event_type).toBe("sales_consult");
-    expect(conciergeAppointmentRequestSchema.safeParse({ ...appointment, event_type: "install" }).success).toBe(false);
-    expect(conciergeAppointmentResponseSchema.parse({ accepted: true, event_id: "event-1" }).accepted).toBe(true);
+    expect(conciergeAppointmentRequestSchema.safeParse({ ...appointment, event_type: "block" }).success).toBe(false);
+    expect(conciergeAppointmentResponseSchema.parse({ accepted: true, event_id: "event-1", customer_key: "805:pat garcia", agent_id: "agent-pat" }).accepted).toBe(true);
     expect(conciergeAppointmentResponseSchema.safeParse({ accepted: true, event_id: "event-1", quote_id: ID }).success).toBe(false);
   });
 
@@ -305,7 +307,8 @@ describe("805 bot contracts", () => {
     expect(staffAlertRequestSchema.parse(alert).event_type).toBe("specialist empty");
     expect(staffAlertRequestSchema.safeParse({ ...alert, event_type: "quote_sold" }).success).toBe(false);
     expect(staffAlertRequestSchema.safeParse({ ...alert, missing: [] }).success).toBe(false);
-    expect(staffAlertRequestSchema.safeParse({ ...alert, customer: " " }).success).toBe(false);
+    // Specialist alerts may use the quote/job reference when customer is absent.
+    expect(staffAlertRequestSchema.safeParse({ ...alert, customer: " ", job_number: " " }).success).toBe(false);
     const id = ID;
     const sent = staffAlertResponseSchema.parse({ status: "sent", id, sids: ["SM1", "SM2"] });
     expect(sent.status === "sent" ? sent.sids : []).toHaveLength(2);

@@ -1,4 +1,6 @@
 import { createHmac } from "node:crypto";
+import { ConciergeManagerError, lookupConciergeAgent } from "./concierge-manager";
+import { zonedTimeToUtc } from "@/lib/booking/availability";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
@@ -18,9 +20,13 @@ export type ConciergeOutboxRow = {
   sent_at: string | null;
   lease_token: string | null;
   lease_expires_at: string | null;
+  job_id?: string | null;
+  source_type?: string;
 };
 
 export type ConciergeDraft = {
+  customer_key?: string;
+  calendar_event_ids?: string[];
   skipped?: boolean;
   event_id?: string;
   job_id?: string | null;
@@ -36,6 +42,8 @@ export type ConciergeDraft = {
 };
 
 export type ConciergeAppointmentPayload = {
+  customer_key: string;
+  calendar_event_ids: string[];
   test: boolean;
   event_id: string;
   job_id: string | null;
@@ -58,8 +66,11 @@ export type ConciergeStore = {
     outcome: "sent" | "retry" | "failed" | "skipped";
     error: string | null;
     nextAttemptAt: string | null;
+    agentId?: string | null;
   }): Promise<boolean>;
-  load(eventId: string): Promise<ConciergeDraft>;
+  load(eventId: string, row?: ConciergeOutboxRow): Promise<ConciergeDraft>;
+  blockConfiguration(message: string): Promise<number>;
+  acquireCustomer(row: ConciergeOutboxRow, customerKey: string): Promise<{ acquired: boolean; agent_id: string | null }>;
 };
 
 type Warn = (message: string) => void;
@@ -122,6 +133,8 @@ export function buildConciergeAppointmentPayload(draft: ConciergeDraft): Concier
   const start = new Date(startAt);
   const created = new Date(createdAt);
   return {
+    customer_key: draft.customer_key || conciergeCustomerKey(draft.customer_name),
+    calendar_event_ids: draft.calendar_event_ids || [],
     test: false,
     event_id: String(draft.event_id || ""),
     job_id: draft.job_id ?? null,
@@ -141,6 +154,8 @@ export function buildConciergeAppointmentPayload(draft: ConciergeDraft): Concier
 export function buildConciergeTestPayload(now = new Date()): ConciergeAppointmentPayload {
   const instant = now.toISOString();
   return {
+    customer_key: "805:test consult",
+    calendar_event_ids: [],
     test: true,
     event_id: `test-${now.getTime()}`,
     job_id: null,
@@ -176,6 +191,7 @@ export async function postConciergeWebhook(input: {
     method: "POST",
     headers: signConciergeBody(body, env.CONCIERGE_MANAGER_WEBHOOK_SECRET!.trim(), input.payload.event_id, input.now ?? new Date()),
     body,
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   return { status: response.status };
@@ -190,6 +206,7 @@ export function signConciergeBody(body: string, secret: string, eventId: string,
     "X-Concierge-Timestamp": String(Math.floor(now.getTime() / 1000)),
     "X-Concierge-Event-Id": eventId,
     Authorization: `Bearer ${secret}`,
+    "Idempotency-Key": `805:concierge:event:${eventId}`,
   };
 }
 
@@ -208,10 +225,10 @@ function deliveryError(status: number) {
   return Number.isInteger(status) ? `HTTP ${status}` : "Delivery failed.";
 }
 
-function draftError(error: { message?: string } | null | undefined) {
-  const message = error?.message || "";
-  if (/authentication is required/i.test(message)) return "Concierge outbox authentication failed.";
-  return "Appointment details could not be loaded.";
+/** Same canonical name key used by 805 customer files; never fall back to "unknown". */
+export function conciergeCustomerKey(name: string | null | undefined) {
+  const key = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return key ? `805:${key}` : "";
 }
 
 export async function processConciergeAppointmentWebhooks(options: {
@@ -221,88 +238,80 @@ export async function processConciergeAppointmentWebhooks(options: {
   now?: Date;
   limit?: number;
   warn?: Warn;
-  unconfigured?: { logged: boolean };
+  clock?: () => number;
 }) {
   const env = options.env ?? process.env;
-  const warn = options.warn ?? ((message: string) => console.warn(message));
-  const unconfigured = options.unconfigured ?? unconfiguredLog;
-  if (!conciergeWebhookConfigured(env)) {
-    noteUnconfigured(warn, unconfigured);
-    return { skipped: "unconfigured" as const, claimed: 0, sent: 0, retried: 0, failed: 0, skippedRows: 0 };
+  const clock = options.clock ?? (options.now ? () => options.now!.getTime() : Date.now);
+  const started = clock();
+  const summary = { skipped: null as null | "unconfigured", claimed: 0, sent: 0, retried: 0, failed: 0, skippedRows: 0, leaseLost: 0, blocked: 0 };
+  const missing = ["CONCIERGE_MANAGER_WEBHOOK_URL", "CONCIERGE_MANAGER_WEBHOOK_SECRET"].filter(key => !env[key]?.trim());
+  if (missing.length) {
+    const message = `Missing Vercel production configuration: ${missing.join(", ")}`;
+    (options.warn ?? console.error)(`[concierge] ${message}`);
+    summary.blocked = await options.store.blockConfiguration(message);
+    summary.skipped = "unconfigured";
+    return summary;
   }
-
-  const url = env.CONCIERGE_MANAGER_WEBHOOK_URL!.trim();
-  const secret = env.CONCIERGE_MANAGER_WEBHOOK_SECRET!.trim();
-  const now = options.now ?? new Date();
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const rows = await options.store.claim(options.limit ?? 20);
-  const summary = { skipped: null, claimed: rows.length, sent: 0, retried: 0, failed: 0, skippedRows: 0 };
-
-  for (const row of rows) {
-    const outcome = await deliverOne({ row, url, secret, now, fetchImpl, store: options.store });
-    summary[outcome] += 1;
+  // Claim just in time: never reserve twenty 10-second deliveries in a 60-second function.
+  const limit = Math.max(1, Math.min(20, options.limit ?? 20));
+  for (let index = 0; index < limit && clock() - started < 25_000; index++) {
+    const [row] = await options.store.claim(1);
+    if (!row) break;
+    summary.claimed++;
+    const outcome = await deliverOne({ row, env, store: options.store,
+      fetchImpl: options.fetchImpl ?? fetch, now: options.now ?? new Date(), clock });
+    summary[outcome]++;
   }
   return summary;
 }
 
 async function deliverOne(input: {
-  row: ConciergeOutboxRow;
-  url: string;
-  secret: string;
-  now: Date;
-  fetchImpl: typeof fetch;
-  store: ConciergeStore;
-}): Promise<"sent" | "retried" | "failed" | "skippedRows"> {
-  const finish = (outcome: "sent" | "retry" | "failed" | "skipped", error: string | null) => input.store.finish({
-    id: input.row.id,
-    leaseToken: input.row.lease_token || "",
-    outcome,
-    error,
-    nextAttemptAt: outcome === "retry"
-      ? new Date(input.now.getTime() + conciergeBackoffMs(input.row.attempts)).toISOString()
-      : null,
-  });
-
-  let draft: ConciergeDraft;
-  try {
-    draft = await input.store.load(input.row.event_id);
-  } catch (error) {
-    console.error("[concierge] appointment details were not loaded", { eventId: input.row.event_id });
-    const message = draftError(error instanceof Error ? error : null);
-    const failed = input.row.attempts >= CONCIERGE_MAX_ATTEMPTS;
-    await finish(failed ? "failed" : "retry", message);
-    return failed ? "failed" : "retried";
-  }
-
-  if (draft.skipped || !conciergeAppointmentQualifies(draft.event_type, draft.status)) {
-    await finish("skipped", null);
-    return "skippedRows";
-  }
-
-  const payload = buildConciergeAppointmentPayload(draft);
-  try {
-    const response = await postConciergeWebhook({
-      payload,
-      env: {
-        CONCIERGE_MANAGER_WEBHOOK_URL: input.url,
-        CONCIERGE_MANAGER_WEBHOOK_SECRET: input.secret,
-      },
-      fetchImpl: input.fetchImpl,
-      now: input.now,
+  row: ConciergeOutboxRow; env: ConciergeEnv; now: Date; clock: () => number;
+  fetchImpl: typeof fetch; store: ConciergeStore;
+}): Promise<"sent" | "retried" | "failed" | "skippedRows" | "leaseLost"> {
+  const finish = async (outcome: "sent" | "retry" | "failed" | "skipped", error: string | null, agentId?: string | null) => {
+    const saved = await input.store.finish({
+      id: input.row.id, leaseToken: input.row.lease_token || "", outcome, error, agentId,
+      nextAttemptAt: outcome === "retry" ? new Date(Math.max(input.now.getTime(), input.clock()) + conciergeBackoffMs(input.row.attempts)).toISOString() : null,
     });
-    if (response.status >= 200 && response.status < 300) {
-      await finish("sent", null);
-      return "sent";
+    if (!saved) return "leaseLost" as const;
+    return outcome === "retry" ? "retried" as const : outcome === "skipped" ? "skippedRows" as const : outcome;
+  };
+  const retry = (message: string) => finish(input.row.attempts >= CONCIERGE_MAX_ATTEMPTS ? "failed" : "retry", message);
+  const draft = await input.store.load(input.row.event_id, input.row).catch(() => null);
+  if (!draft) return retry("Appointment details could not be loaded.");
+  if (draft.skipped || (!input.row.source_type && !conciergeAppointmentQualifies(draft.event_type, draft.status))) return finish("skipped", null);
+  const payload = buildConciergeAppointmentPayload(draft);
+  if (!payload.customer_key) return retry("Customer identity is missing; reconciliation is required.");
+  const reservation = await input.store.acquireCustomer(input.row, payload.customer_key);
+  if (!reservation.acquired) return retry("Customer delivery is leased by another worker.");
+  if (reservation.agent_id) return finish("sent", null, reservation.agent_id);
+  try {
+    // A lookup must explicitly attest that the manager reconciles Calendar fallback agents
+    // and provides atomic customer idempotency. Unsupported receivers fail closed.
+    const headers = signConciergeBody("", input.env.CONCIERGE_MANAGER_WEBHOOK_SECRET!.trim(), payload.event_id, input.now);
+    const agentId = await lookupConciergeAgent(payload, input.env.CONCIERGE_MANAGER_WEBHOOK_URL!.trim(), headers, input.fetchImpl);
+    if (agentId) return finish("sent", null, agentId);
+    // Recheck both leases immediately before any create request.
+    const current = await input.store.acquireCustomer(input.row, payload.customer_key);
+    if (!current.acquired) return "leaseLost";
+    if (current.agent_id) return finish("sent", null, current.agent_id);
+    const body = JSON.stringify(payload);
+    const response = await input.fetchImpl(input.env.CONCIERGE_MANAGER_WEBHOOK_URL!.trim(), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), body,
+      headers: { ...signConciergeBody(body, input.env.CONCIERGE_MANAGER_WEBHOOK_SECRET!.trim(), payload.event_id, input.now),
+        "Idempotency-Key": payload.customer_key, "X-Concierge-Operation": "ensure-agent" },
+    });
+    if (!response.ok) return retry(deliveryError(response.status));
+    const receipt = await response.json();
+    if (receipt?.accepted !== true || receipt.customer_key !== payload.customer_key || receipt.event_id !== payload.event_id ||
+        typeof receipt.agent_id !== "string" || !receipt.agent_id.trim()) {
+      return retry("Concierge manager returned an invalid agent receipt.");
     }
-    console.error("[concierge] appointment webhook delivery failed", { eventId: payload.event_id, status: response.status });
-    const failed = input.row.attempts >= CONCIERGE_MAX_ATTEMPTS;
-    await finish(failed ? "failed" : "retry", deliveryError(response.status));
-    return failed ? "failed" : "retried";
-  } catch {
-    console.error("[concierge] appointment webhook delivery failed", { eventId: payload.event_id });
-    const failed = input.row.attempts >= CONCIERGE_MAX_ATTEMPTS;
-    await finish(failed ? "failed" : "retry", "Delivery failed.");
-    return failed ? "failed" : "retried";
+    return finish("sent", null, receipt.agent_id.trim());
+  } catch (error) {
+    console.error("[concierge] delivery or reconciliation failed", { eventId: input.row.event_id });
+    return retry(error instanceof ConciergeManagerError ? error.message : "Concierge delivery or reconciliation failed.");
   }
 }
 
@@ -332,18 +341,33 @@ export function supabaseConciergeStore(supabase: SupabaseClient): ConciergeStore
       return (Array.isArray(data) ? data : []) as ConciergeOutboxRow[];
     },
     async finish(input) {
-      const { data, error } = await supabase.rpc("crm_concierge_webhook_finish", {
+      const { data, error } = await supabase.rpc("crm_concierge_delivery_finish", {
         p_id: input.id,
         p_lease_token: input.leaseToken,
         p_outcome: input.outcome,
         p_error: input.error,
         p_next_attempt_at: input.nextAttemptAt,
+        p_agent_id: input.agentId ?? null,
       });
       if (error) throw new Error("Concierge outbox finish failed");
       return data === true;
     },
-    async load(eventId) {
-      return loadConciergeAppointment(supabase, eventId);
+    async blockConfiguration(message) {
+      const { data, error } = await supabase.rpc("crm_concierge_configuration_block", { p_error: message });
+      if (error) throw new Error("Concierge configuration error could not be recorded");
+      return Number(data || 0);
+    },
+    async acquireCustomer(row, customerKey) {
+      const { data, error } = await supabase.rpc("crm_concierge_customer_acquire", {
+        p_id: row.id, p_lease_token: row.lease_token, p_customer_key: customerKey,
+      });
+      if (error) throw new Error("Concierge customer reservation failed");
+      return data as { acquired: boolean; agent_id: string | null };
+    },
+    async load(eventId, row) {
+      if (row?.source_type === "job" && row.job_id) return loadConciergeJob(supabase, row.job_id, eventId);
+      if (row?.source_type === "sales_appointment") return loadSalesAppointment(supabase, eventId);
+      return loadConciergeAppointment(supabase, eventId, row?.source_type === "backfill_appointment");
     },
   };
 }
@@ -368,7 +392,7 @@ function liveQuote(quote: QuoteRead) {
     && !meta.bookkeeping_deleted_at;
 }
 
-export async function loadConciergeAppointment(supabase: SupabaseClient, eventId: string): Promise<ConciergeDraft> {
+export async function loadConciergeAppointment(supabase: SupabaseClient, eventId: string, backfill = false): Promise<ConciergeDraft> {
   const eventResult = await supabase
     .from("crm_calendar_events")
     .select("id, job_id, event_type, status, start_at, created_at, meta")
@@ -385,7 +409,7 @@ export async function loadConciergeAppointment(supabase: SupabaseClient, eventId
     meta?: Record<string, unknown> | null;
   } | null;
   if (!event) return { skipped: true, event_id: eventId };
-  if (!conciergeAppointmentQualifies(event.event_type, event.status)) {
+  if (!(backfill ? ["sales_consult", "measure", "install", "follow_up"].includes(event.event_type) && !["canceled", "cancelled"].includes(event.status) : conciergeAppointmentQualifies(event.event_type, event.status))) {
     return { skipped: true, event_id: event.id, event_type: event.event_type, status: event.status };
   }
   const meta = event.meta && typeof event.meta === "object" ? event.meta : {};
@@ -394,6 +418,7 @@ export async function loadConciergeAppointment(supabase: SupabaseClient, eventId
     : {};
   if (!event.job_id) {
     return {
+      calendar_event_ids: Object.values((meta.googleCalendarEventIds || {}) as Record<string, string>).filter(id => typeof id === "string"),
       skipped: false,
       event_id: event.id,
       job_id: null,
@@ -421,6 +446,7 @@ export async function loadConciergeAppointment(supabase: SupabaseClient, eventId
     .sort((left, right) => String(left.created_at || "").localeCompare(String(right.created_at || "")));
   const numbered = [...quotes].reverse().find((quote) => textOrNull(quote.quote_number));
   return {
+    calendar_event_ids: Object.values((meta.googleCalendarEventIds || {}) as Record<string, string>).filter(id => typeof id === "string"),
     skipped: false,
     event_id: event.id,
     job_id: event.job_id,
@@ -438,4 +464,27 @@ export async function loadConciergeAppointment(supabase: SupabaseClient, eventId
 
 function textOrNull(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+async function loadConciergeJob(supabase: SupabaseClient, jobId: string, eventId: string): Promise<ConciergeDraft> {
+  const { data: job, error } = await supabase.from("crm_jobs")
+    .select("id,customer_name,city,status,appointment_start,created_at").eq("id", jobId).maybeSingle();
+  if (error) throw new Error("Job could not be loaded");
+  if (!job || ["lost", "archived"].includes(job.status)) return { skipped: true };
+  return { event_id: eventId, job_id: jobId, customer_name: job.customer_name, city: job.city,
+    event_type: "customer_backfill", status: job.status, start_at: job.appointment_start,
+    created_at: job.created_at, quote_ids: [] };
+}
+
+async function loadSalesAppointment(supabase: SupabaseClient, eventId: string): Promise<ConciergeDraft> {
+  const { data: appointment, error } = await supabase.from("sales_805_appointments")
+    .select("id,customer_name,status,appointment_date,start_time,created_at,metadata")
+    .eq("account_id", "72ccf12a-11c0-4261-8ad0-31af8ad0bbfb").eq("id", eventId).maybeSingle();
+  if (error) throw new Error("805 appointment could not be loaded");
+  if (!appointment || ["canceled", "cancelled"].includes(appointment.status)) return { skipped: true };
+  return { event_id: eventId, job_id: null, customer_name: appointment.customer_name,
+    event_type: "sales_consult", status: appointment.status,
+    start_at: zonedTimeToUtc(appointment.appointment_date, appointment.start_time).toISOString(),
+    created_at: appointment.created_at, quote_ids: [],
+    calendar_event_ids: Object.values(appointment.metadata?.googleCalendarEventIds || {}).filter((id): id is string => typeof id === "string") };
 }
