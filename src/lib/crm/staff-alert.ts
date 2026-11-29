@@ -6,6 +6,8 @@ import { OWNER_ALERT_FROM_PHONE } from "@/lib/notify/owner-alert-routing";
 import { toE164 } from "@/lib/notify/phone";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
+import { escalationReason, escalationText, isEscalationKind, validEscalationFields, type EscalationFields } from "./staff-escalation-message";
+
 const PACIFIC = "America/Los_Angeles";
 const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MESSAGING_SERVICE_PREFIX = "MG60d4";
@@ -21,7 +23,7 @@ const REPLY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export type StaffAlertStatus = "sent" | "held" | "deduped" | "rejected" | "failed";
 
-export type StaffAlertRecord = {
+export type StaffAlertRecord = Partial<EscalationFields> & {
   id: string;
   status: StaffAlertStatus;
   customer: string;
@@ -55,6 +57,8 @@ export type StaffAlertStore = {
   findRecent(dedupeKey: string, sinceIso: string): Promise<StaffAlertRecord | null>;
   insert(row: NewStaffAlert): Promise<StaffAlertRecord>;
   claimDue(limit: number): Promise<StaffAlertRecord[]>;
+  enqueueEscalation?(row: NewStaffAlert): Promise<StaffAlertRecord | null>;
+  claimEscalation?(id: string): Promise<StaffAlertRecord | null>;
   finish(
     id: string,
     claimToken: string,
@@ -152,7 +156,11 @@ export function nextPacificSevenAm(now: Date): Date {
   return pacificWallTimeToUtc(base.getUTCFullYear(), base.getUTCMonth() + 1, base.getUTCDate(), 7, 0);
 }
 
-export function staffAlertText(input: { customer: string; job_number: string; missing: readonly string[]; from_bot: string }): string {
+export function staffAlertText(input: Partial<EscalationFields> & { customer: string; job_number: string; missing: readonly string[]; from_bot: string; event_type?: string }): string {
+  if (input.event_type && isEscalationKind(input.event_type)) {
+    if (!validEscalationFields(input)) throw new Error("Invalid staff escalation.");
+    return escalationText({ ...input, event_type: input.event_type } as Parameters<typeof escalationText>[0]);
+  }
   return `805 ALERT | ${input.customer} | ${input.job_number} | missing: ${input.missing.join(", ")} | from ${input.from_bot}`;
 }
 
@@ -388,7 +396,7 @@ type CustomerEmailDetails = {
   email_subject: string | null;
 };
 
-type ParsedAlert = {
+type ParsedAlert = Partial<EscalationFields> & {
   customer: string;
   job_number: string;
   missing: string[];
@@ -491,7 +499,10 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
   const rawCustomer = requiredText(record.customer);
   const rawJob = requiredText(record.job_number);
   const fromBot = requiredText(record.from_bot);
-  const eventType = requiredText(record.event_type);
+  const eventType = requiredText(record.event_type) || requiredText(record.kind);
+  if (record.kind && record.event_type && record.kind !== record.event_type) {
+    return { ok: false, error: "kind and event_type must match." };
+  }
   const specialistEvent = Boolean(eventType && isSpecialistEmptyEvent(eventType));
   const reference = specialistEvent ? firstText([record.reference, record.quote, record.quote_number]) : null;
   const customer = rawCustomer ?? (specialistEvent ? reference ?? rawJob : null);
@@ -502,6 +513,15 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
   if (!jobNumber) return { ok: false, error: "job_number is required." };
   if (!fromBot) return { ok: false, error: "from_bot is required." };
   if (!eventType) return { ok: false, error: "event_type is required." };
+  if (isEscalationKind(eventType)) {
+    if (!validEscalationFields(record)) return { ok: false, error: "Escalations require job_id, quote_id and open_hours >= 24." };
+    return { ok: true, value: {
+      customer, job_number: jobNumber, from_bot: fromBot, event_type: eventType,
+      missing: [escalationReason(eventType)], job_id: record.job_id as string,
+      quote_id: record.quote_id as string | null, open_hours: record.open_hours as number,
+      customer_email: null, specialist_summary: null,
+    } };
+  }
   if (!("missing" in record)) return { ok: false, error: "missing is required." };
   let missing: string[] | null = null;
   if (typeof record.missing === "string") {
@@ -590,6 +610,7 @@ function blankOutcome(
 ): NewStaffAlert {
   const email = input.customer_email;
   return {
+    ...(isEscalationKind(input.event_type) ? { job_id: input.job_id, quote_id: input.quote_id, open_hours: input.open_hours } : {}),
     status,
     customer: input.customer,
     job_number: input.job_number,
@@ -651,10 +672,17 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   } catch {
     return jsonError(400, "A JSON object is required.");
   }
+  return processStaffAlert(payload, deps);
+}
+
+/** Shared authenticated-bot/cron path. Only route handlers perform authentication. */
+export async function processStaffAlert(payload: unknown, deps: StaffAlertDeps, options: { queueOnly?: boolean } = {}) {
   const parsed = parseStaffAlertBody(payload);
   if (!parsed.ok) return jsonError(400, parsed.error);
   const input = parsed.value;
   if (!deps.store) return jsonError(503, "Staff alert log is unavailable.");
+
+  if (isEscalationKind(input.event_type)) return queueStaffEscalation(input, deps, options.queueOnly);
 
   const replyCode = input.customer_email ? (deps.replyCode ? deps.replyCode() : createReplyCode()) : null;
   const dedupeKey = staffAlertDedupeKey({
@@ -747,56 +775,103 @@ export async function handleStaffAlert(request: NextRequest, deps: StaffAlertDep
   }
 }
 
-export async function deliverHeldStaffAlerts(deps: StaffAlertDeps = defaultStaffAlertDeps()) {
+async function queueStaffEscalation(input: ParsedAlert, deps: StaffAlertDeps, queueOnly = false) {
+  if (!deps.store?.enqueueEscalation || !deps.store.claimEscalation) return jsonError(503, "Staff escalation queue is unavailable.");
+  try {
+    const key = createHash("sha256").update(`staff-escalation-v1:${input.job_id}:${input.event_type}`).digest("hex");
+    const row = await deps.store.enqueueEscalation(blankOutcome(input, key, "held", null));
+    if (!row) return NextResponse.json({ status: "deduped" });
+    if (queueOnly || isPacificQuietHours(deps.now())) {
+      return NextResponse.json({ status: "held", id: row.id, deliver_at: row.deliver_at });
+    }
+    const config = read805StaffAlertTwilio(deps.env);
+    const recipients = staffAlertRecipients(deps.env);
+    if (!config.ok || !recipients.ok) {
+      // Preserve the queued reminder for the existing 7 AM worker.
+      return jsonError(503, "Staff alert delivery is not configured.", { status: "held", id: row.id });
+    }
+    const claimed = await deps.store.claimEscalation(row.id);
+    if (!claimed) return NextResponse.json({ status: "held", id: row.id, deliver_at: row.deliver_at });
+    const delivery = await deliverClaimedStaffAlerts([claimed], deps);
+    const result = await delivery.json() as { delivered?: number; failed?: number };
+    if (result.failed) return jsonError(502, "Twilio did not accept the staff alert.", { status: "failed", id: row.id });
+    return NextResponse.json({ status: result.delivered ? "sent" : "held", id: row.id });
+  } catch {
+    return jsonError(503, "Staff escalation queue is unavailable.");
+  }
+}
+
+export async function deliverHeldStaffAlerts(deps: StaffAlertDeps = defaultStaffAlertDeps(), deadline = Date.now() + 240_000) {
   if (!deps.store) return jsonError(503, "Staff alert log is unavailable.");
+  if (isPacificQuietHours(deps.now())) return NextResponse.json({ status: "ok", delivered: 0, failed: 0 });
   const config = read805StaffAlertTwilio(deps.env);
   const recipients = staffAlertRecipients(deps.env);
   if (config.ok === false) return jsonError(503, config.reason);
   if (recipients.ok === false) return jsonError(503, recipients.reason);
-  let claimed: StaffAlertRecord[];
-  try {
-    claimed = await deps.store.claimDue(25);
-  } catch (error) {
-    console.warn("[staff-alert] claim failed", error instanceof Error ? error.name : "Error");
-    return jsonError(503, "Staff alert log is unavailable.");
-  }
-
   let delivered = 0;
   let failed = 0;
-  for (const row of claimed) {
-    if (!row.claim_token) continue;
-    const body = staffAlertSmsBody(row);
-    const sids: string[] = [];
-    const errors: string[] = [];
-    for (const to of recipients.phones) {
-      const result = await deps.send({ to, body, env: deps.env });
-      if (result.ok) sids.push(result.sid);
-      else errors.push(result.error);
-    }
+  while (Date.now() < deadline) {
+    let claimed: StaffAlertRecord[];
     try {
-      if (errors.length === 0 && sids.length === recipients.phones.length) {
-        const saved = await deps.store.finish(row.id, row.claim_token, {
-          status: "sent",
-          sent_at: deps.now().toISOString(),
-          twilio_sids: sids,
-          error: null,
-          recipient_phones: [...recipients.phones],
-        });
-        if (saved) delivered += 1;
-      } else {
-        await deps.store.finish(row.id, row.claim_token, {
-          status: "failed",
-          sent_at: null,
-          twilio_sids: sids,
-          error: errors[0] || "Twilio did not accept the staff alert.",
-        });
+      claimed = await deps.store.claimDue(5);
+    } catch {
+      return jsonError(503, "Staff alert log is unavailable.", { delivered, failed });
+    }
+    const response = await deliverClaimedStaffAlerts(claimed, deps);
+    const result = await response.json() as { delivered: number; failed: number };
+    delivered += result.delivered;
+    failed += result.failed;
+    if (claimed.length < 5 || isPacificQuietHours(deps.now())) break;
+  }
+  return NextResponse.json({ status: "ok", delivered, failed });
+}
+
+async function deliverClaimedStaffAlerts(claimed: StaffAlertRecord[], deps: StaffAlertDeps) {
+  const recipients = staffAlertRecipients(deps.env);
+  if (!deps.store || !recipients.ok) return jsonError(503, "Staff alert delivery is not configured.");
+  const store = deps.store;
+  let delivered = 0;
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < claimed.length) {
+      if (isPacificQuietHours(deps.now())) return;
+      const row = claimed[next++];
+      if (!row.claim_token) continue;
+      const body = staffAlertSmsBody(row);
+      const sids: string[] = [];
+      const errors: string[] = [];
+      for (const to of recipients.phones) {
+        const result = await deps.send({ to, body, env: deps.env });
+        if (result.ok) sids.push(result.sid);
+        else errors.push(result.error);
+      }
+      try {
+        if (errors.length === 0 && sids.length === recipients.phones.length) {
+          const saved = await store.finish(row.id, row.claim_token, {
+            status: "sent",
+            sent_at: deps.now().toISOString(),
+            twilio_sids: sids,
+            error: null,
+            recipient_phones: [...recipients.phones],
+          });
+          if (saved) delivered += 1;
+        } else {
+          await store.finish(row.id, row.claim_token, {
+            status: "failed",
+            sent_at: null,
+            twilio_sids: sids,
+            error: errors[0] || "Twilio did not accept the staff alert.",
+          });
+          failed += 1;
+        }
+      } catch (error) {
+        console.warn("[staff-alert] claim finish failed", error instanceof Error ? error.name : "Error");
         failed += 1;
       }
-    } catch (error) {
-      console.warn("[staff-alert] claim finish failed", error instanceof Error ? error.name : "Error");
-      failed += 1;
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(5, claimed.length) }, worker));
   return NextResponse.json({ status: "ok", delivered, failed });
 }
 
@@ -808,6 +883,7 @@ function recordFromRow(value: unknown): StaffAlertRecord | null {
   const row = asRecord(value);
   if (!row || typeof row.id !== "string" || typeof row.status !== "string" || typeof row.created_at !== "string") return null;
   return {
+    ...(row.job_id ? { job_id: String(row.job_id), quote_id: row.quote_id ? String(row.quote_id) : null, open_hours: Number(row.open_hours) } : {}),
     id: row.id,
     status: row.status as StaffAlertStatus,
     customer: String(row.customer ?? ""),
@@ -858,6 +934,16 @@ export function createSupabaseStaffAlertStore(client: SupabaseClient | null): St
       const saved = recordFromRow(data);
       if (!saved) throw new Error("Staff alert log is unavailable.");
       return saved;
+    },
+    async enqueueEscalation(row) {
+      const { data, error } = await client.rpc("enqueue_crm_staff_escalation", { p_alert: row });
+      if (error) throw new Error("Staff escalation queue is unavailable.");
+      return recordFromRow(data?.[0]);
+    },
+    async claimEscalation(id) {
+      const { data, error } = await client.rpc("claim_crm_staff_escalation", { p_id: id });
+      if (error) throw new Error("Staff escalation claim is unavailable.");
+      return recordFromRow(data?.[0]);
     },
     async claimDue(limit) {
       const { data, error } = await client.rpc("claim_due_crm_staff_alerts", { p_limit: limit });

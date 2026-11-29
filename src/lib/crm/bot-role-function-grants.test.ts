@@ -40,10 +40,11 @@ const quoteReadTables = [
 ];
 
 describe("bot role function grants migration", () => {
-  it("is the newest migration and stays additive", () => {
+  it("sorts after the lock migration and stays additive", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
-    expect(names.at(-1)).toBe("20261129160000_bot_role_function_grants.sql");
-    expect(names.at(-2)).toBe("20261129150000_lock_security_definer_functions.sql");
+    expect(names.at(-1)).toBe("20261129180000_crm_staff_escalations.sql");
+    expect(names.at(-2)).toBe("20261129160000_bot_role_function_grants.sql");
+    expect(names.at(-3)).toBe("20261129150000_lock_security_definer_functions.sql");
     expect(executable).not.toMatch(/\bdrop\b/i);
     expect(executable).not.toMatch(/\bdelete\s+from\b/i);
     expect(executable).not.toMatch(/\balter\s+table\b/i);

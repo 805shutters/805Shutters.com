@@ -3,7 +3,7 @@ import { bearerToken, defaultStaffAlertDeps, deliverHeldStaffAlerts, secretsMatc
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // 14:00 UTC is 7:00 AM Pacific Daylight Time. 15:00 UTC is 7:00 AM Pacific Standard Time.
 // Rows stay held until deliver_at, so the extra hour does not send early.

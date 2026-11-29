@@ -15,7 +15,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, typ
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, ChevronDown, ChevronRight, ExternalLink, X } from "lucide-react";
 import type { CrmBookkeepingRow, CrmCustomerFile, CrmInstallationInvoiceEmail, CrmJob, CrmOrderCogsEmail, CrmQuote } from "@/lib/crm/types";
-import { buildJobTrackingView, filterJobTrackingView, JOB_TRACKING_STAGES, trackingSafeUrl, type JobTrackingFilter, type JobTrackingSavePatch, type JobTrackingStageId, type JobTrackingViewItem } from "@/lib/crm/job-tracking-view";
+import { buildJobTrackingView, filterJobTrackingView, focusJobTrackingView, JOB_TRACKING_STAGES, trackingSafeUrl, type JobTrackingFilter, type JobTrackingSavePatch, type JobTrackingStageId, type JobTrackingViewItem } from "@/lib/crm/job-tracking-view";
 import styles from "./JobTrackingWorkspace.module.css";
 import { JobRecordDetail } from "./JobRecordDetail";
 import { JobAdjustmentFields } from "./JobAdjustmentFields";
@@ -72,7 +72,7 @@ export function JobTrackingWorkspace(props: JobTrackingWorkspaceProps) {
   const [squareUrl, setSquareUrl] = useState<string | null>(null);
   const [actionWarning, setActionWarning] = useState("");
   const matches = useMemo(() => filterJobTrackingView(items, filter, search), [items, filter, search]);
-  const visible = props.focusedItemId ? items.filter(item => item.id === props.focusedItemId) : selectedSearchId ? matches.filter(item => item.id === selectedSearchId) : matches;
+  const visible = props.focusedItemId ? focusJobTrackingView(items, props.focusedItemId) : selectedSearchId ? matches.filter(item => item.id === selectedSearchId) : matches;
   const active = items.filter((item) => !["complete", "lost", "archived"].includes(item.stageId));
   const openBalance = active.reduce((sum, item) => sum + (item.isSale ? Math.max(0, item.balanceOutstanding || 0) : 0), 0);
   const counts = new Map(JOB_TRACKING_STAGES.map((stage) => [stage.id, items.filter((item) => item.stageId === stage.id).length]));
