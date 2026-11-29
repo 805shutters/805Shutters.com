@@ -518,7 +518,8 @@ export function parseStaffAlertBody(body: unknown): { ok: true; value: ParsedAle
     return { ok: true, value: {
       customer, job_number: jobNumber, from_bot: fromBot, event_type: eventType,
       missing: [escalationReason(eventType)], job_id: record.job_id as string,
-      quote_id: record.quote_id as string | null, open_hours: record.open_hours as number, customer_email: null,
+      quote_id: record.quote_id as string | null, open_hours: record.open_hours as number,
+      customer_email: null, specialist_summary: null,
     } };
   }
   if (!("missing" in record)) return { ok: false, error: "missing is required." };
