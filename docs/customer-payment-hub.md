@@ -13,3 +13,13 @@ Staff can request the remaining deposit, remaining balance, entire amount owed, 
 - Local browser fixtures use synthetic customers and mocked providers. Production verification reviews the interface and amount choices without sending customer messages.
 
 Validation includes amount and API tests, existing mobile and payment-history regression tests, duplicate/uncertain-send browser coverage, and layouts at 1440, 1024 and 390 pixels, plus repository typecheck, full tests and production build.
+
+## Payment-link workspace and resends
+
+The customer list now sits beside a dedicated request composer, with an outstanding-payment overview, email/text contact cards, message preview, and recent link activity. On phones, selecting a customer brings the composer above the list. Missing contact details, unlinked sales, and paid orders have explicit states.
+
+An accepted send no longer locks every customer action. `Resend link` opens a fresh review and refreshes balances; it preserves the last accepted amount and channel when still valid. The final send creates a new delivery request key. Unconfirmed attempts retain their original key through `Check send status`, so checking cannot silently submit a second message. The existing Stripe service reuses an eligible open checkout and revalidates payment state before delivery.
+
+The authenticated customer endpoint accepts `includeActivity=true` to return the latest 500 send audit records. The composer shows up to eight matching records; absence from this recent window does not establish that a link was never sent. Recipients are masked on read; checkout URLs, provider IDs, and staff identities are excluded. Activity-read failures are shown explicitly and pause new sends until a refresh succeeds.
+
+Additional payment safety review: POST authorization, contact opt-outs, server amount validation, checkout reconciliation, ledger allocation, and provider delivery idempotency are unchanged. The change only enables a deliberate new delivery after an accepted attempt and adds a bounded authenticated read of an existing audit table. No database migration or production customer sends are needed to validate it.

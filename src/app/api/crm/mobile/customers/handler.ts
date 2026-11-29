@@ -1,3 +1,4 @@
+import type { PaymentLinkActivity } from "@/lib/crm/payment-link-activity";
 import {cardProvider} from '@/lib/finance/card-provider';
 import { validPaymentAmount, type CustomerPaymentChoice } from "@/lib/crm/customer-payment-request";
 import { NextRequest, NextResponse } from "next/server";
@@ -72,7 +73,22 @@ export async function GET(request:NextRequest) {
     const results = filterMobilePaymentCustomers(buildMobilePaymentQueue(dashboard),
       request.nextUrl.searchParams.get("q") || "", request.nextUrl.searchParams.get("letter") || "",
       request.nextUrl.searchParams.get("scope") || undefined);
-    return NextResponse.json({results, asOf: new Date().toISOString()}, {headers: {"Cache-Control": "private, no-store"}});
+    // Opt-in keeps the existing mobile response lightweight. Only CRM staff can read this audit.
+    let activity: PaymentLinkActivity[] = [];
+    let activityError: string | null = null;
+    if (request.nextUrl.searchParams.get("includeActivity") === "true") {
+      const recent = await supabase.from("crm_payment_link_send_requests")
+        .select("idempotency_key,quote_id,job_id,created_at,channel,payment_type,recipient,amount,status")
+        .order("created_at", { ascending: false }).limit(500);
+      if (recent.error) activityError = "Recent sends could not be loaded. Refresh before resending a link.";
+      else activity = (recent.data || []).map(row => ({
+        id: row.idempotency_key, quoteId: row.quote_id, jobId: row.job_id,
+        createdAt: row.created_at, channel: row.channel, paymentType: row.payment_type,
+        recipient: maskedPaymentRecipient(row.channel, row.recipient),
+        amount: row.amount === null ? null : Number(row.amount), status: row.status,
+      }));
+    }
+    return NextResponse.json({results, activity, activityError, asOf: new Date().toISOString()}, {headers: {"Cache-Control": "private, no-store"}});
   } catch(error){return crmAuthErrorResponse(error);}
 }
 
