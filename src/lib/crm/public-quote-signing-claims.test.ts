@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { acceptPublicQuote, publicQuoteSigningStatus } from "./public-quote";
-function fixture(options: { status?: string; error?: { code: string }; concurrent?: boolean; native?: boolean; superseded?: boolean; timestampOnly?: boolean } = {}) {
+import { acceptPublicQuote, computeSelectionTotal, loadPublicQuoteByToken, publicQuoteSigningStatus } from "./public-quote";
+import { calculateCustomerCharges } from "@/lib/quote/customer-charges";
+function fixture(options: { status?: string; error?: { code: string }; concurrent?: boolean; native?: boolean; superseded?: boolean; timestampOnly?: boolean; chargedDiscount?: boolean } = {}) {
   const quote = { id: "quote", share_token: "token", job_id: null, status: options.status || "sent", signed_at: options.timestampOnly ? "2026-09-23T00:00:00Z" : null,
-    customer_signature: null, customer_name: "Synthetic Customer", quote_group_id: null, meta: options.native ? { native_delivery_id: "delivery", native_frozen_line_totals: { line: { quantity: 1, total: 450 } }, ...(options.superseded ? { native_superseded_by_quote_id: "sibling" } : {}) } : {} };
-  const design = { id: "design", product_id: "roller", unit_price: 450, price_status: "ok", price_breakdown: {}, details: {}, surcharges: [], motorization: [] };
+    customer_signature: null, customer_name: "Synthetic Customer", quote_group_id: null, meta: options.native ? { native_delivery_id: "delivery", native_frozen_line_totals: { line: { quantity: 1, total: 450 } }, ...(options.superseded ? { native_superseded_by_quote_id: "sibling" } : {}) } : options.chargedDiscount ? { adjustments: { discountPercent: 10, taxPercent: 10, depositPercent: 50 } } : {} };
+  const design = { id: "design", product_id: "roller", unit_price: options.chargedDiscount ? 489 : 450, price_status: "ok", price_breakdown: options.chargedDiscount ? { customerCharges: calculateCustomerCharges({ product: "shade", physicalUnitsPerWindow: 1, quantity: 1 }) } : {}, details: {}, surcharges: [], motorization: [] };
   const lines = [{ id: "line", quote_id: "quote", room: "Kitchen", quantity: 1, sort_order: 0, selected_design_id: "design", discount_percent: 0, designs: [design] }];
   let attempted = false;
   const mutations = vi.fn();
@@ -18,7 +19,7 @@ function fixture(options: { status?: string; error?: { code: string }; concurren
         : table === "crm_quote_line_items" ? lines : [], error: null };
     };
     const builder = { select: () => builder, eq: () => builder, is: () => builder,
-      update: (patch: Record<string, unknown>) => { suppressionOnly = !patch.signed_at; writing = true; mutations(); return builder; },
+      update: (patch: Record<string, unknown>) => { suppressionOnly = !patch.signed_at; writing = true; mutations(patch); return builder; },
       maybeSingle: async () => result(),
       then(resolve: (r: ReturnType<typeof result>) => unknown) { return Promise.resolve(resolve(result())); },
     };
@@ -28,6 +29,24 @@ function fixture(options: { status?: string; error?: { code: string }; concurren
 }
 const consent = { printedName: "Synthetic Customer", signature: "Synthetic Customer", acknowledgedTotal: 450, notify: false };
 describe("signature claims require evidence for this exact contract", () => {
+  it.each([undefined, ["line"]])("uses the displayed discounted total including fixed charges when signing %j", async selectedLineIds => {
+    // End the fake transaction at the write so no notifications or sale follow-ups run.
+    const { db, mutations } = fixture({ chargedDiscount: true, error: { code: "XX000" } });
+    const displayed = await loadPublicQuoteByToken(db, "token");
+    expect(displayed).toMatchObject({ total: 488.4, discount: 45, tax: 44.4, depositDue: 244.2 });
+    expect(await computeSelectionTotal(db, "token", selectedLineIds)).toMatchObject({ total: 488.4, discount: 45, tax: 44.4, depositDue: 244.2 });
+    await expect(acceptPublicQuote(db, "token", { ...consent, acknowledgedTotal: displayed!.total, selectedLineIds }))
+      .rejects.toMatchObject({ status: 502 });
+    expect(mutations).toHaveBeenCalledWith(expect.objectContaining({
+      status: "sold", quote_total: 488.4, discount: 45, tax: 44.4, deposit_required: 244.2,
+    }));
+  });
+  it("still rejects a genuinely stale total before saving a signature", async () => {
+    const { db, mutations } = fixture({ chargedDiscount: true });
+    await expect(acceptPublicQuote(db, "token", { ...consent, acknowledgedTotal: 488.39 }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(mutations).not.toHaveBeenCalled();
+  });
   it.each([undefined, { code: "23505" }])("rejects an unsigned empty/conflicting claim instead of reporting signed", async error => {
     const { db } = fixture({ error });
     await expect(acceptPublicQuote(db, "token", consent)).rejects.toMatchObject({ status: 409 });

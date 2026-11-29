@@ -361,7 +361,9 @@ type PublicSelectionMoney = ReturnType<typeof computeSelectionMoney> & { sourceT
 
 function computePublicSelectionMoney(pub: PublicQuote, lines: PublicQuoteLine[]): PublicSelectionMoney {
   const base = computeSelectionMoney(
-    lines.map((line) => ({ id: line.id, lineTotal: line.lineTotal, priceReady: line.priceReady })),
+    // Keep installation/shipping out of the discount base, just as the
+    // displayed contract does. Dropping fixedCharges changes an unchanged total.
+    lines,
     pub.adjustments,
   );
   const ratio = pub.subtotal > 0 ? base.subtotal / pub.subtotal : 0;
