@@ -304,6 +304,13 @@ describe("contract-number manufacturer POs", () => {
   it("bounds a collapsed Norman side mark at its sales number", () => {
     expect(extractNormanOrderCogs("WO#: 8880988962 PO#: 805-0233 Side Mark: 805 Shutters - Paul Lee SalesNo: S88058588 Payment Terms: NET 15 DAY Total Amount: $1,666.61").customerName).toBe("Paul Lee");
   });
+  it("reads a new-format side mark and strips the job number from a named PO", () => {
+    expect(extractNormanOrderCogs("WO#: 8880988962 PO#: Kingi 805-W1C Side Mark: Kingi, John Total Amount: $10.00"))
+      .toMatchObject({ customerName: "John Kingi" });
+    expect(extractNormanOrderCogs("WO#: 8880988962 PO#: Kingi 805-W1C Side Mark: Total Amount: $10.00").customerName).toBe("Kingi");
+    expect(extractOnyxOrderCogs("Order No.: 52610061484 PO No.: Kingi 805-W1C Side Mark: Kingi, John Total Area: 1 Grand Total: 10.00").customerName).toBe("John Kingi");
+  });
+
   it("reads a Norman customer from Side Mark instead of the contract PO", () => {
     expect(extractNormanOrderCogs("Online Order Confirmation: R00743 | WO# 8880988962 | PO#: 805-0233 | Side Mark: 805 Shutters - Paul Lee Total Amount: $1,666.61"))
       .toMatchObject({customerName:"Paul Lee",orderNumber:"8880988962",orderAmount:1666.61});
@@ -378,6 +385,16 @@ describe("extractLotusOrderCogs", () => {
     ].join("\n"));
 
     expect(result.customerName).toBe("Michael Lee");
+  });
+
+  it("reads a Last, First Lotus side mark", () => {
+    const result = extractLotusOrderCogs([
+      "Lotus & Windoware, Inc.: Sales Order #SO287278",
+      "Side Mark: Kingi, John",
+      "Qty Ordered 2",
+      "Subtotal $210.00 Tax $17.61 Total $260.54"
+    ].join("\n"));
+    expect(result.customerName).toBe("John Kingi");
   });
 });
 

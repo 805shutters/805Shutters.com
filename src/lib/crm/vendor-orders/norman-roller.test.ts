@@ -89,7 +89,7 @@ describe("Norman Roller saved-draft plan", () => {
     expect(plan.safety).toBe("saved_draft_only");
     expect(plan.portalSequence).toEqual(NORMAN_ROLLER_PORTAL_SEQUENCE);
     expect(plan.portalSequence.some((step) => /checkout|submit|place/i.test(step))).toBe(false);
-    expect(plan.header).toMatchObject({ poNumber: "805-0200", sideMark: "Jane Customer", poDate: "2026-07-22" });
+    expect(plan.header).toMatchObject({ poNumber: "Customer 805-0200", sideMark: "Customer, Jane", poDate: "2026-07-22" });
     expect(plan.lines[0]).toMatchObject({
       mountCode: "I",
       shadeTypeCode: "1",
@@ -106,11 +106,16 @@ describe("Norman Roller saved-draft plan", () => {
     });
   });
 
-  it("uses a stored quote side mark when the measure captured one", () => {
+  it("rebuilds an old automatic side mark and keeps a typed room mark", () => {
     const measured = form();
     measured.customer_snapshot = { ...measured.customer_snapshot, sideMark: "Customer 805-A1B" };
     const plan = buildNormanRollerDraftPlan(measured, profile, new Date("2026-07-22T18:00:00.000Z"));
-    expect(plan.header?.sideMark).toBe("Customer 805-A1B");
+    expect(plan.header?.poNumber).toBe("Customer 805-0200");
+    expect(plan.header?.sideMark).toBe("Customer, Jane");
+
+    const typed = form();
+    typed.customer_snapshot = { ...typed.customer_snapshot, sideMark: "Office west" };
+    expect(buildNormanRollerDraftPlan(typed, profile, new Date("2026-07-22T18:00:00.000Z")).header?.sideMark).toBe("Office west");
   });
 
   it("requires an actually submitted technical measure", () => {

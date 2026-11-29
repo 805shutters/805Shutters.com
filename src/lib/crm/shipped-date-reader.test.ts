@@ -202,6 +202,8 @@ describe("quote matching", () => {
     expect(matchNoticeLine("52609031298", "805-257", [padded], [])).toMatchObject({ kind: "unique", via: "order_ref" });
     expect(matchNoticeLine("SO999", "805-257", [padded], [])).toEqual({ kind: "none" });
     expect(matchNoticeLine("SO999", "805-0257", [padded], [])).toMatchObject({ kind: "unique", via: "po" });
+    expect(matchNoticeLine("SO999", "Kingi 805-0233", [paul], [])).toMatchObject({ kind: "unique", via: "po", quote: paul });
+    expect(matchNoticeLine("SO999", "Kingi, John", [paul], [])).toEqual({ kind: "none" });
     expect(matchNoticeLine("8880988962", "805 Shutters", [quote({ id: "longer", manufacturerOrderRef: "88809889620", quoteNumber: "805-0999" })], [])).toEqual({ kind: "none" });
   });
 

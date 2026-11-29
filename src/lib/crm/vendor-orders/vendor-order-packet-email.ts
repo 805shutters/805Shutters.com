@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { buildPoNumber, sideMarkForNewOrder } from "@/lib/crm/po-side-mark";
 
 type VendorOrderEmailTask = {
   id: string;
@@ -86,6 +87,8 @@ function wrapPdfText(
 async function buildPacketPdf(input: {
   customerName: string;
   quoteNumber: string;
+  poNumber: string;
+  sideMark: string;
   manufacturer: string;
   productName: string;
   sourceLabel: string;
@@ -143,6 +146,8 @@ async function buildPacketPdf(input: {
   y = drawRows(cover, [
     ["Customer", input.customerName],
     ["Contract / quote", input.quoteNumber],
+    ["PO", input.poNumber],
+    ["Side mark", input.sideMark],
     ["Manufacturer", input.manufacturer],
     ["Product", input.productName],
     ["Source", input.sourceLabel],
@@ -173,8 +178,12 @@ export async function buildVendorOrderPacketEmail(task: VendorOrderEmailTask) {
   const quote = object(task.quote_snapshot);
   const payload = object(task.payload);
   const payloadLines = Array.isArray(payload.lines) ? payload.lines.map(object) : [];
-  const customerName = String(customer.name || payload.customerName || "Customer");
+  const namedCustomer = String(customer.name || payload.customerName || "").trim();
+  const customerName = namedCustomer || "Customer";
   const quoteNumber = String(quote.quoteNumber || payload.quoteNumber || "").trim();
+  const storedSideMark = typeof customer.sideMark === "string" ? customer.sideMark : null;
+  const poNumber = buildPoNumber(namedCustomer, quoteNumber) || quoteNumber;
+  const sideMark = sideMarkForNewOrder({ customerName: namedCustomer, storedSideMark }) || "";
   const manufacturer = String(task.manufacturer || payload.manufacturer || "Manufacturer");
   const sourceLabel = task.source_kind === "submitted_technical_measure"
     ? "Submitted technical measure"
@@ -192,6 +201,8 @@ export async function buildVendorOrderPacketEmail(task: VendorOrderEmailTask) {
     },
     customer,
     quote,
+    poNumber,
+    sideMark,
     routingKeys: stringArray(task.routing_keys),
     productNames: stringArray(task.product_names),
     lineCount: Math.max(1, Number(task.line_count) || payloadLines.length || 1),
@@ -202,11 +213,17 @@ export async function buildVendorOrderPacketEmail(task: VendorOrderEmailTask) {
   const productName = stringArray(task.product_names).join(", ") || task.product_type;
   const baseName = `${slug(customerName)}-${slug(manufacturer)}-Agentic-Order-Form`;
   const subject = `${customerName} - Agentic Order Form`;
-  const text = `Manufacturers: ${manufacturer}`;
-  const html = `<p>Manufacturers: ${escapeHtml(manufacturer)}</p>`;
+  const text = [
+    `Manufacturers: ${manufacturer}`,
+    poNumber ? `PO: ${poNumber}` : "",
+    sideMark ? `Side mark: ${sideMark}` : "",
+  ].filter(Boolean).join("\n");
+  const html = `<p>Manufacturers: ${escapeHtml(manufacturer)}</p>${poNumber ? `<p>PO: ${escapeHtml(poNumber)}</p>` : ""}${sideMark ? `<p>Side mark: ${escapeHtml(sideMark)}</p>` : ""}`;
   const pdfContent = await buildPacketPdf({
     customerName,
     quoteNumber,
+    poNumber,
+    sideMark,
     manufacturer,
     productName,
     sourceLabel,

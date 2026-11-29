@@ -215,7 +215,12 @@ describe("email intake validation", () => {
   it("accepts a legacy job number and a new quote id", () => {
     expect(parseEmailIntakeBody(confirmed).ok).toBe(true);
     expect(parseEmailIntakeBody({ ...confirmed, job_number: "805-A2K" }).ok).toBe(true);
+    expect(parseEmailIntakeBody({ ...confirmed, job_number: "Kingi 805-W1C" })).toMatchObject({ ok: true, value: { jobNumber: "805-W1C" } });
+    expect(parseEmailIntakeBody({ ...confirmed, job_number: "805-A1B and 805-B2C" }).ok).toBe(false);
     expect(quoteMatchesJobNumber({ quoteNumber: null, sideMark: "Ng 805-0172" }, "805-0172")).toBe(true);
+    expect(quoteMatchesJobNumber({ quoteNumber: "805-W1C", sideMark: "Kingi, Ada" }, "805-W1C")).toBe(true);
+    expect(quoteMatchesJobNumber({ quoteNumber: null, sideMark: "Kingi, Ada" }, "805-W1C")).toBe(false);
+    expect(quoteMatchesJobNumber({ quoteNumber: null, sideMark: "Kingi 805-W1C" }, "805-W1C")).toBe(true);
     expect(quoteMatchesJobNumber({ quoteNumber: "805-0999", sideMark: null }, "805-0172")).toBe(false);
   });
 });

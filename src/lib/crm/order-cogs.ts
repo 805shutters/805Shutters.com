@@ -13,6 +13,7 @@ import { getBrokeredGmailAccessToken } from "@/lib/crm/installation-invoices";
 import { sendTelegramMessage } from "@/lib/notify/telegram";
 import { advanceJobStatus, statusRank } from "@/lib/quote/lifecycle";
 import { CrmJobStatus, CrmQuoteStatus, CrmOrderCogsEmail, CrmOrderCogsEmailStatus } from "@/lib/crm/types";
+import { stripJobNumberToken } from "@/lib/crm/po-side-mark";
 
 type CrmSupabaseClient = SupabaseClient;
 type CrmActor = { email: string; userId?: string };
@@ -526,10 +527,11 @@ function customerNameFromSideMark(value: string | null) {
   if (!value) return null;
   const withoutSideMarkPrefix = value.replace(/^[A-Z]{2,}\d+\s*-\s*/i, "")
     .replace(/^805\s+Shutters\s*[-–—]\s*/i, "").trim();
-  // Dealers also use the PO field for contract numbers, which are not names.
-  if (!/[a-z]/i.test(withoutSideMarkPrefix) || /^805\s+Shutters$/i.test(withoutSideMarkPrefix)) return null;
-  const lastFirst = withoutSideMarkPrefix.match(/^([^,]{2,}),\s*(.+)$/);
-  return cleanName(lastFirst ? `${lastFirst[2]} ${lastFirst[1]}` : withoutSideMarkPrefix);
+  const withoutJob = stripJobNumberToken(withoutSideMarkPrefix);
+  // A bare 805 job number is a PO, not a customer. A named PO keeps the name.
+  if (!/[a-z]/i.test(withoutJob) || /^805\s+Shutters$/i.test(withoutJob)) return null;
+  const lastFirst = withoutJob.match(/^([^,]{2,}),\s*(.+)$/);
+  return cleanName(lastFirst ? `${lastFirst[2]} ${lastFirst[1]}` : withoutJob);
 }
 
 export function isOnyxOrderEmail(text: string, fromEmail: string | null) {
@@ -566,8 +568,8 @@ export function isLotusOrderEmail(text: string, fromEmail: string | null) {
 }
 
 function lotusSideMark(text: string) {
-  const explicit = text.match(/\bSide\s*Mark\s*[:#-]\s*([A-Za-z][A-Za-z&.' -]{2,80}?)(?=\s+(?:Qty\s+Ordered|Item|Description|Subtotal|Total)\b|$)/i)?.[1];
-  if (explicit) return cleanName(explicit);
+  const explicit = text.match(/\bSide\s*Mark\s*[:#-]\s*(.+?)(?=\s+(?:Qty\s+Ordered|Item|Description|Subtotal|Total)\b|$)/i)?.[1]?.trim();
+  if (explicit && /^[A-Za-z]/.test(explicit)) return customerNameFromSideMark(explicit);
 
   const tableValue = text.match(/\bSide\s*Mark\b\s+(.+?)\s+(?=Qty\s+Ordered\b)/i)?.[1]
     ?.replace(/^#?\d+\s+/, "")

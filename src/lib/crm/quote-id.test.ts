@@ -149,21 +149,23 @@ describe("quote id generator", () => {
 });
 
 describe("side marks", () => {
-  it("uses the last name and the full id", () => {
-    expect(buildSideMark("John DiCiacchio", "805-A1B")).toBe("DiCiacchio 805-A1B");
-    expect(buildSideMark("  John   DiCiacchio Jr.  ", "805-257")).toBe("DiCiacchio 805-257");
-    expect(buildSideMark("Maria de la Cruz", "805-A1B")).toBe("de la Cruz 805-A1B");
-    expect(buildSideMark("Mary Anne Smith-Jones", "805-ZZ9")).toBe("Smith-Jones 805-ZZ9");
-    expect(buildSideMark("DiCiacchio, John", "805-A1B")).toBe("DiCiacchio 805-A1B");
-    expect(buildSideMark("John DiCiacchio, Jr.", "805-A1B")).toBe("DiCiacchio 805-A1B");
-    expect(buildSideMark("Vincent van Gogh", "805-A1B")).toBe("van Gogh 805-A1B");
+  it("uses Last, First and does not embed the quote id", () => {
+    expect(buildSideMark("John DiCiacchio", "805-A1B")).toBe("DiCiacchio, John");
+    expect(buildSideMark("  John   DiCiacchio Jr.  ", "805-257")).toBe("DiCiacchio, John");
+    expect(buildSideMark("Maria de la Cruz", "805-A1B")).toBe("de la Cruz, Maria");
+    expect(buildSideMark("Mary Anne Smith-Jones", "805-ZZ9")).toBe("Smith-Jones, Mary Anne");
+    expect(buildSideMark("DiCiacchio, John", "805-A1B")).toBe("DiCiacchio, John");
+    expect(buildSideMark("John DiCiacchio, Jr.", "805-A1B")).toBe("DiCiacchio, John");
+    expect(buildSideMark("Vincent van Gogh", "805-A1B")).toBe("van Gogh, Vincent");
+    expect(buildSideMark("John DiCiacchio", "")).toBeNull();
   });
 
-  it("leaves an unclear last name empty", () => {
+  it("leaves an unclear last name empty and uses a company name as the side mark", () => {
     expect(deriveCustomerLastName("Madonna")).toBeNull();
     expect(deriveCustomerLastName("ACME LLC")).toBeNull();
     expect(deriveCustomerLastName("The Smith Group")).toBeNull();
-    expect(buildSideMark("ACME Shutters LLC", "805-A1B")).toBeNull();
+    expect(buildSideMark("ACME Shutters LLC", "805-A1B")).toBe("ACME Shutters LLC");
+    expect(buildSideMark("Madonna", "805-A1B")).toBe("Madonna");
     expect(buildSideMark("   ", "805-A1B")).toBeNull();
   });
 
@@ -173,7 +175,7 @@ describe("side marks", () => {
       overridden: true,
     });
     expect(sideMarkForNewQuote("John DiCiacchio", "805-a1b")).toEqual({
-      sideMark: "DiCiacchio 805-A1B",
+      sideMark: "DiCiacchio, John",
       overridden: false,
     });
     expect(nextAutomaticSideMark({
@@ -193,7 +195,7 @@ describe("side marks", () => {
       frozen: false,
       nameChanged: true,
       numberChanged: false,
-    })).toBe("DiCiacchio 805-A1B");
+    })).toBe("DiCiacchio, Mary");
     expect(sideMarkIsFrozen({ status: "sold" })).toBe(true);
     expect(sideMarkIsFrozen({ status: "draft", signed_at: "2026-11-01" })).toBe(true);
     expect(nextAutomaticSideMark({
