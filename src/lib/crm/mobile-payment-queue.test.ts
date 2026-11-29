@@ -1,3 +1,5 @@
+import { buildOperationsItems } from "./operations-overview";
+import { JOB_TRACKING_STAGES } from "./job-tracking-view";
 import { describe, expect, it } from "vitest";
 import { buildMobilePaymentQueue, filterMobilePaymentCustomers } from "./mobile-payment-queue";
 import type { CrmDashboardData, CrmJob, CrmQuote, CrmBookkeepingRow, CrmCustomerProduct } from "./types";
@@ -13,6 +15,12 @@ function fixture({ balance = 500, open = false, statuses = ["shipped"], status =
 }
 
 describe("mobile next-payment queue", () => {
+  it("projects the same evidence-based stage displayed in Job Status", () => {
+    for (const data of [fixture(), fixture({ statuses: ["ordered"] }), fixture({ status: "archived" })]) {
+      const source = buildOperationsItems(data)[0].source;
+      expect(buildMobilePaymentQueue(data)[0].jobStatus).toBe(JOB_TRACKING_STAGES.find(stage => stage.id === source.stageId)!.label);
+    }
+  });
   it("loads shipped and due jobs without a search and keeps only customer-facing fields", () => {
     const result = buildMobilePaymentQueue(fixture());
     expect(result).toHaveLength(1);

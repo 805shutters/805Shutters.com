@@ -1,3 +1,4 @@
+import { JOB_TRACKING_STAGES } from "./job-tracking-view";
 import { buildOperationsItems } from "./operations-overview";
 import { matchesJobStatusFilter } from "./job-status-filters";
 import { mobileCustomerMatchesLetter, type MobileCustomerResult } from "./mobile-customers";
@@ -16,6 +17,7 @@ export type MobilePaymentCustomer = MobileCustomerResult & {
   closed: boolean;
   paidInFull: boolean;
   soldDate: string | null;
+  jobStatus: string;
   project: string;
   products: string[];
   contractUrl: string | null;
@@ -47,6 +49,7 @@ export function buildMobilePaymentQueue(data: CrmDashboardData): MobilePaymentCu
       paid: s.row ? s.row.depositPaid + s.row.balancePaid : null,
       dueType, amountDue, shipped, activePayment, sold: item.sold, priority: activePayment && shipped,
       archived, closed: item.closed, paidInFull: item.paid, soldDate: s.soldDate,
+      jobStatus: JOB_TRACKING_STAGES.find(stage => stage.id === s.stageId)?.label || "Status unavailable",
       project: s.project, products: item.products.map(p => p.name), contractUrl: s.contractUrl,
     } satisfies MobilePaymentCustomer];
   }).sort((a, b) => Number(b.priority) - Number(a.priority)
