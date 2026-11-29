@@ -1,3 +1,5 @@
+import { ACTIVE_DESIGN_COLUMNS, activeDesignEvidence } from "./active-design-evidence";
+import { readActivityRows, type ActivityReadOptions, type ActivityCursor } from "./activity-pages";
 import type { KenPayoffAlias } from "./ken-payoff-identity";
 import { assertCustomerFileDeletable } from "./customer-file-delete-guard";
 import { allocateReceivedMoney } from "./payment-allocation";
@@ -49,6 +51,9 @@ import { isMikePaymentAdminEmail } from "@/lib/crm/allowed-users";
 import { sendAppointmentConfirmation } from "@/lib/booking/confirmation-message";
 import { isBookingDeliveryEnabled } from "@/lib/booking/delivery-config";
 import { sendCalendarAssignmentSms } from "@/lib/crm/calendar-notifications";
+import { scheduleConciergeAppointmentNotification } from "@/lib/crm/concierge-appointment-webhook";
+import { calendarQuoteStatus } from "@/lib/crm/calendar-event-sales";
+import { loadSentDeliveryQuoteIds } from "@/lib/crm/sent-quote-deliveries";
 import {
   bookingEndIso,
   losAngelesDateString,
@@ -1103,7 +1108,8 @@ export function enrichCalendarEventsWithJobDetails(
   events: CrmCalendarEvent[],
   jobs: CrmJob[],
   quotes: CrmQuote[] = [],
-  contracts: CrmCustomerContract[] = []
+  contracts: CrmCustomerContract[] = [],
+  sentDeliveryQuoteIds: ReadonlySet<string> | readonly string[] | null = []
 ): CrmCalendarEvent[] {
   const jobsById = new Map(jobs.map((job) => [job.id, job]));
   const jobsByCustomerIdentity = new Map<string, CrmJob[]>();
@@ -1141,7 +1147,7 @@ export function enrichCalendarEventsWithJobDetails(
 
   return events.map((event) => {
     const job = event.job_id ? jobsById.get(event.job_id) : null;
-    if (!job) return event;
+    if (!job) return { ...event, quoteStatus: null };
     const relatedJobsById = new Map<string, CrmJob>([[job.id, job]]);
     for (const key of calendarCustomerIdentityKeys(job)) {
       for (const relatedJob of jobsByCustomerIdentity.get(key) || []) {
@@ -1168,6 +1174,9 @@ export function enrichCalendarEventsWithJobDetails(
     const relatedContracts = [...relatedContractsById.values()];
     const savedCustomer = jsonRecord(event.meta?.appointmentCustomer);
     const visitField = (key: string, fallback: string | null) => typeof savedCustomer[key] === "string" ? savedCustomer[key] as string : fallback;
+    const jobStatus = relatedJobs.reduce((status, relatedJob) => advanceJobStatus(status, relatedJob.status), job.status);
+    const quoteSignedAt = latestCalendarTimestamp(relatedQuotes.map((quote) => quote.signed_at));
+    const contractSignedAt = latestCalendarTimestamp(relatedContracts.map((contract) => contract.signed_at));
 
     return {
       ...event,
@@ -1178,10 +1187,19 @@ export function enrichCalendarEventsWithJobDetails(
       customer_city: visitField("city", job.city),
       product_interest: visitField("productInterest", job.product_interest) || job.product_interest,
       customer_notes: event.meta?.returnVisit ? event.notes : event.notes || job.notes,
-      job_status: relatedJobs.reduce((status, relatedJob) => advanceJobStatus(status, relatedJob.status), job.status),
+      job_status: jobStatus,
       quote_sent_at: latestCalendarTimestamp(relatedQuotes.map((quote) => quote.sent_at)),
-      quote_signed_at: latestCalendarTimestamp(relatedQuotes.map((quote) => quote.signed_at)),
-      customer_contract_signed_at: latestCalendarTimestamp(relatedContracts.map((contract) => contract.signed_at))
+      quote_signed_at: quoteSignedAt,
+      customer_contract_signed_at: contractSignedAt,
+      quoteStatus: calendarQuoteStatus({
+        eventType: event.event_type,
+        eventStatus: event.status,
+        jobStatus,
+        quoteSignedAt,
+        contractSignedAt,
+        quotes: relatedQuotes,
+        sentDeliveryQuoteIds
+      })
     };
   });
 }
@@ -1211,7 +1229,8 @@ export function buildDashboardData({
   vendorOrderTasks = [],
   openingBalance,
   payoffTarget,
-  now
+  now,
+  sentDeliveryQuoteIds = []
 }: {
   jobs: CrmJob[];
   quotes: CrmQuote[];
@@ -1238,6 +1257,7 @@ export function buildDashboardData({
   openingBalance: number;
   payoffTarget: number;
   now?: Date | string;
+  sentDeliveryQuoteIds?: ReadonlySet<string> | readonly string[] | null;
 }): CrmDashboardData {
   // Keep real evidence dates separate from legacy status projections. A typed
   // signature without a timestamp must not turn created_at into the sale date.
@@ -1311,7 +1331,7 @@ export function buildDashboardData({
     source_status: sourceJobStatusById.get(job.id) || job.status,
     quote_total: quotesByJob.get(job.id) || toMoney(job.estimated_total)
   }));
-  const calendarEvents = enrichCalendarEventsWithJobDetails(events, jobsWithQuotes, liveQuotes, contracts);
+  const calendarEvents = enrichCalendarEventsWithJobDetails(events, jobsWithQuotes, liveQuotes, contracts, sentDeliveryQuoteIds);
   const progressItems = buildJobTrackingView({ jobs: jobsWithQuotes, quotes: liveQuotes, rows: bookkeepingRows, files: customerFiles, fulfillment, ownedActions, installerOutcomes, sourceHealth, orderCogsEmails, installationInvoiceEmails });
   for (const item of progressItems) if (item.row) item.row.operationalProgress = item.progress;
 
@@ -1707,13 +1727,16 @@ export function vendorOrderTaskFromDraftRow(value: unknown): CrmVendorOrderTask 
   };
 }
 
-export async function loadCrmActivitySnapshot(supabase: CrmSupabaseClient): Promise<CrmActivitySnapshot> {
+export async function loadCrmActivitySnapshot(supabase: CrmSupabaseClient, options?: ActivityReadOptions): Promise<CrmActivitySnapshot> {
+  const refreshedAt = new Date(Date.now() - 60_000).toISOString();
   const [activityResult, paymentsResult, signedContractsResult, businessEventsResult] = await Promise.all([
-    loadCompleteCrmTable(supabase, "crm_activity_events", "created_at", "id,created_at,actor_auth_user_id,actor_email,entity_type,entity_id,action,before_data,after_data,metadata"),
+    options ? readActivityRows(supabase, "crm_activity_events", "created_at", "id,created_at,actor_auth_user_id,actor_email,entity_type,entity_id,action,before_data,after_data,metadata", options, options.page?.events) : loadCompleteCrmTable(supabase, "crm_activity_events", "created_at", "id,created_at,actor_auth_user_id,actor_email,entity_type,entity_id,action,before_data,after_data,metadata"),
     loadCompleteCrmTable(supabase, "crm_quote_bookkeeping_payments", "paid_at"),
     loadCompleteCrmTable(supabase, "crm_quotes", "signed_at", "id,job_id,signed_at,customer_printed_name,quote_number"),
-    loadCompleteCrmTable(supabase,"crm_business_events","occurred_at")
+    options?.report ? Promise.resolve({ data: [], error: null, next: null }) : options ? readActivityRows(supabase, "crm_business_events", "occurred_at", "*", options, options.page?.businessEvents) : loadCompleteCrmTable(supabase,"crm_business_events","occurred_at")
   ]);
+
+  if (options && (activityResult.error || businessEventsResult.error)) throw new CrmAuthError(502, "Activity history could not be loaded. Please retry.");
 
   if (activityResult.error && paymentsResult.error && signedContractsResult.error) {
     throw new CrmAuthError(502, "CRM activity is temporarily unavailable.");
@@ -1726,6 +1749,7 @@ export async function loadCrmActivitySnapshot(supabase: CrmSupabaseClient): Prom
   if (signedContractsResult.error) warnings.push("Signed contract activity is temporarily unavailable.");
 
   return {
+    ...(options ? { refreshedAt, activityPage: { events: (activityResult as { next?: ActivityCursor | null }).next || null, businessEvents: (businessEventsResult as { next?: ActivityCursor | null }).next || null } } : {}),
     activityEvents: [...((activityResult.error ? [] : activityResult.data || []) as CrmActivityEvent[]), ...(businessEventsResult.error ? [] : businessEventsResult.data || []).map(businessEventToActivity)],
     payments: (paymentsResult.error ? [] : paymentsResult.data || []) as CrmBookkeepingPayment[],
     signedContracts: (signedContractsResult.error ? [] : signedContractsResult.data || []).filter(row=>row.signed_at) as CrmActivitySnapshot["signedContracts"],
@@ -1751,7 +1775,7 @@ export function attachDashboardQuoteLineEvidence(
   }));
 }
 
-export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
+export async function loadCrmDashboardData(supabase: CrmSupabaseClient, options: { activeOnly?: boolean } = {}) {
   const [
     jobsResult,
     quotesResult,
@@ -1780,13 +1804,14 @@ export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
     ownedActionsResult,
     fulfillmentScopesResult,fulfillmentLinesResult,productMovementsResult,serviceVisitsResult,
     mtsInstallLinksResult,
-    integrationHealth
+    integrationHealth,
+    sentDeliveryResult
   ] = await Promise.all([
     // Read complete ledgers so old jobs and payments cannot fall outside a row cap.
     loadCompleteCrmTable(supabase, "crm_jobs", "created_at"),
     loadCompleteCrmTable(supabase, "crm_quotes", "created_at"),
     loadCompleteCrmTable(supabase, "crm_quote_line_items", "created_at"),
-    loadCompleteCrmTable(supabase, "crm_quote_designs", "created_at"),
+    loadCompleteCrmTable(supabase, "crm_quote_designs", "created_at", options.activeOnly ? ACTIVE_DESIGN_COLUMNS : "*"),
     loadCompleteCrmTable(supabase, "crm_calendar_events", "start_at"),
     loadCompleteCrmTable(supabase, "crm_customers", "latest_sold_date"),
     loadCompleteCrmTable(supabase, "crm_customer_products", "created_at"),
@@ -1813,7 +1838,11 @@ export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
     loadCompleteCrmTable(supabase,"crm_product_movements","created_at"),
     loadCompleteCrmTable(supabase,"crm_service_visits","created_at"),
     loadCompleteCrmTable(supabase, "crm_job_mts_install_links", "last_verified_at", "*", "job_id"),
-    loadIntegrationHealth(supabase)
+    options.activeOnly ? Promise.resolve([]) : loadIntegrationHealth(supabase),
+    loadSentDeliveryQuoteIds(supabase).then(
+      (ids) => ({ data: ids, error: null as { message: string } | null }),
+      (error: unknown) => ({ data: null as Set<string> | null, error: { message: error instanceof Error ? error.message : "Quote delivery evidence could not be loaded." } })
+    )
   ]);
 
   if (
@@ -1872,6 +1901,10 @@ export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
     console.warn("CRM settings could not be loaded.", settingsResult.error.message);
   }
 
+  if (sentDeliveryResult.error) {
+    console.warn("CRM quote delivery evidence could not be loaded.", sentDeliveryResult.error.message);
+  }
+
   // Tombstoned jobs (soft-deleted via meta.deleted_at) are hidden everywhere:
   // the job list, the quote/order dropdowns, and the bookkeeping job-name
   // lookups all read from this array. The row stays in the table so a delete
@@ -1893,7 +1926,7 @@ export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
   }
   const quotes = quoteLinesResult.error || quoteDesignsResult.error
     ? sourceQuotes
-    : attachDashboardQuoteLineEvidence(sourceQuotes, quoteLinesResult.data as CrmQuoteLineItem[], quoteDesignsResult.data as CrmQuoteDesign[]);
+    : attachDashboardQuoteLineEvidence(sourceQuotes, quoteLinesResult.data as CrmQuoteLineItem[], (options.activeOnly ? (quoteDesignsResult.data || []).map(activeDesignEvidence) : quoteDesignsResult.data) as CrmQuoteDesign[]);
   const events = (eventsResult.data || []) as CrmCalendarEvent[];
   const customers = ((customersResult.data || []) as CrmCustomer[]).filter(
     (customer) => !hasDeleteTombstone(customer.meta)
@@ -1991,7 +2024,8 @@ export async function loadCrmDashboardData(supabase: CrmSupabaseClient) {
     commissionPaymentAllocations,
     vendorOrderTasks,
     openingBalance,
-    payoffTarget
+    payoffTarget,
+    sentDeliveryQuoteIds: sentDeliveryResult.error ? null : sentDeliveryResult.data
   });
   const technicalMeasureSubmissions = (vendorOrderTasksResult.error ? [] : vendorOrderTasksResult.data || []).flatMap(value => {
     const row = objectMeta(value);
@@ -2685,6 +2719,12 @@ export async function createCrmCalendarEvent(
   });
   if (error) throw new CrmAuthError(502, "Appointment could not be saved. Please try again.");
 
+  scheduleConciergeAppointmentNotification({
+    id: typeof data?.id === "string" ? data.id : "",
+    event_type: typeof data?.event_type === "string" ? data.event_type : eventType,
+    status: typeof data?.status === "string" ? data.status : record.status,
+  });
+
   if (payload.job_id && !isReturnVisit) {
     const { data: job } = await supabase
       .from("crm_jobs")
@@ -2775,12 +2815,17 @@ export async function rescheduleCrmCalendarEvent(
   if (!["scheduled", "rescheduled"].includes(String(existing.status || ""))) {
     throw new CrmAuthError(409, "Only scheduled appointments can be rescheduled.");
   }
+  const assignedTo = payload.assigned_to === undefined ? existing.assigned_to : payload.assigned_to;
+  if (assignedTo !== existing.assigned_to && !["Mike", "Jessica", "Unassigned"].includes(assignedTo as string)) {
+    throw new CrmAuthError(400, "Select a valid appointment assignee.");
+  }
   const rescheduleMeta = {
     ...metadataWithActor({ meta: existing.meta }, actor, "rescheduledBy"),
     adminScheduleOverride: {
       actorEmail: actor.email,
       actorUserId: actor.userId,
       reason: "staff_manual_reschedule",
+      assignedTo,
       affectedStartAt: startAt,
       affectedEndAt: endAt,
       requestedAt: new Date().toISOString(),
@@ -2808,7 +2853,7 @@ export async function rescheduleCrmCalendarEvent(
 
   const rescheduledSalespersonSms = await sendCalendarAssignmentSms({
     action: "rescheduled",
-    assignedTo: existing.assigned_to,
+    assignedTo: data.assigned_to,
     title: existing.title,
     startAt,
     endAt,

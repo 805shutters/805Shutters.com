@@ -175,3 +175,11 @@ export function filterJobTrackingView(items: JobTrackingViewItem[], filter: JobT
   const needle = search.trim().toLocaleLowerCase();
   return items.filter((item) => (filter === "all" || (filter === "active" ? !TERMINAL.has(item.stageId) : filter === "archive" ? TERMINAL.has(item.stageId) : item.stageId === filter)) && (!needle || [item.customerName, item.phone, item.email, item.address, item.project, item.vendor, item.orderReference, item.quote?.quote_number, item.job?.id, item.quote?.id, item.row?.id].some((value) => value?.toLocaleLowerCase().includes(needle))));
 }
+
+/** Staff reminder links remain useful after a job gains a sold quote/ledger row. */
+export function focusJobTrackingView(items: JobTrackingViewItem[], focusedId: string): JobTrackingViewItem[] {
+  const exact = items.filter((item) => item.id === focusedId);
+  if (exact.length || !focusedId.startsWith("job:")) return exact;
+  const jobId = focusedId.slice(4);
+  return items.filter((item) => item.job?.id === jobId || item.row?.jobId === jobId);
+}

@@ -830,6 +830,21 @@ describe("buildPartialAcceptancePlan", () => {
     expect(() => buildPartialAcceptancePlan(quote, quote.lines.map((line) => line.id))).toThrow(/leave at least one/i);
   });
 
+  it("preserves fixed charges on both sides of a discounted partial purchase", () => {
+    const charged = {
+      ...quote,
+      lines: quote.lines.slice(0, 2).map(line => ({ ...line, lineTotal: 139, unitPrice: 139, fixedCharges: 39 })),
+      subtotal: 278,
+      sourceTotalAdjustment: 0,
+      adjustments: { ...DEFAULT_ADJUSTMENTS, discountPercent: 10, taxPercent: 10, depositPercent: 50 },
+    };
+    const plan = buildPartialAcceptancePlan(charged, ["selected-1"]);
+    for (const contract of [plan.current, plan.future]) {
+      expect(contract).toMatchObject({ subtotal: 139, discount: 10, tax: 12.9, total: 141.9, depositDue: 70.95 });
+      expect(contract.lines[0].fixedCharges).toBe(39);
+    }
+  });
+
   it("builds a quantity split plan without dropping the stored design snapshot", () => {
     const repeated = {
       ...quote,

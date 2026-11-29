@@ -59,6 +59,31 @@ The token is accepted only on these routes:
 The draft write calls `create_quote_v2_draft` for that staff actor and stores
 the read-back on `sales_quotes.front_door_readback`. The quote stays a draft.
 Button saves call `mutate_quote_v2_structure` on that draft for the same actor.
+
+### quote-build-v1 shipping
+
+The same draft body may include optional `lines` and `shipping`. This is the
+`quote-build-v1` contract. Omit `shipping` and the draft is unchanged. When
+`shipping` is present it is one row, not a rate table:
+
+```json
+{
+  "schema": "quote-build-v1",
+  "lines": [
+    { "productType": "Shutters", "manufacturer": "Onyx", "merchandise": "400.00" },
+    { "productType": "Shutters", "manufacturer": "Onyx", "merchandise": "250.00" }
+  ],
+  "shipping": { "amount": "20.00", "manufacturer": "Onyx", "basis": "per_line", "lineCount": 2 }
+}
+```
+
+The Quote Builder computes `amount`. The CRM checks that it is zero or more,
+at most $2000.00, and that `lineCount` matches `lines` when lines are sent.
+It writes one `Shipping` line for that amount and includes it in the quote
+total. A later line edit prices that same row again so the total still
+includes it. Shade quotes do not use this row. Their only shipping charge
+remains the automatic $14 per shade unit, plus $25 installation per shade
+unit. A shipping row on a shade quote is rejected and nothing is saved.
 The bot cannot send a quote, a payment link, an email, or a text, and it
 cannot write `quote_category_field_sequence` or `quote_sequence_field_alias`.
 

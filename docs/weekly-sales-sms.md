@@ -17,8 +17,10 @@ week sends `$0.00`; a database read failure sends no misleading zero.
 ## Schedule and configuration
 
 - Route: `/api/cron/weekly-sales/`, authenticated with `CRON_SECRET` (required).
-- `vercel.json` schedules Monday 00:00 and 01:00 UTC. The route permits only
-  Sunday 17:00–17:59 Pacific, covering both daylight and standard time.
+  The handler remains. Its Vercel cron entry (`0 0,1 * * 1`) was removed;
+  805 Calendar and Quote Manager sends the weekly summary.
+- The route permits only Sunday 17:00–17:59 Pacific, covering both daylight
+  and standard time.
 - Every calculation uses the fixed Sunday 17:00 cutoff, even if the invocation
   arrives later within that hour.
 - Recipients: `JESSICA_805_SALES_SMS_NUMBER` and `MIKE_805_SALES_SMS_NUMBER`.
@@ -27,8 +29,8 @@ week sends `$0.00`; a database read failure sends no misleading zero.
   `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_PHONE` or `TWILIO_MESSAGING_SERVICE_SID`).
 - All of these settings already have production entries in Vercel project
   `805`. Sensitive values cannot be verified through the CLI environment export.
-- The cron becomes active only with a production deployment. No migration is
-  needed. Do not invoke the route as a live send test without authorization.
+- No migration is needed. Do not invoke the route as a live send test
+  without authorization.
 
 ## Calculation and duplicate protection
 

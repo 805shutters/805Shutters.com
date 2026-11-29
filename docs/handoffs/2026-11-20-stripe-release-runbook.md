@@ -1,3 +1,11 @@
+# November 24 Stripe-only completion
+
+Mike requested that every CRM card collection path use Stripe and asked to complete setup. New checkout is permanently Stripe-only: `CARD_PAYMENT_PROVIDER=stripe` is required, and Square cannot be selected. All direct Square checkout, wallet, saved-card creation and charging functions refuse. Old Square data, receipt intake, disputes and reconciliation remain available.
+
+For a legacy request blocking a Stripe reservation, the new verifier checks the exact production location, order, target, amount, completed tender and matching CRM receipt; requires no open provider invoice/subscription and no active CRM Square mandate; retires only those exact checkout links; verifies their absence; and records its machine evidence before repeating the normal live-balance reservation. A failure holds collection. It never charges, refunds, sends a customer message, or credits a ledger. The owner-only clearance page also exposes this exact-quote operation. Manual clearance remains available for obligations requiring human review. Do not fabricate manual clearance to bypass a failed provider check.
+
+The original release record below is historical. Its Square selector and legacy-autopay enabling instructions are superseded by this permanent cutoff. Stop Stripe creation to pause collection; do not revert to Square.
+
 # Stripe / Mercury migration — implementation and release handoff
 
 Reviewed November 20, 2026. Local branch `codex/stripe-mercury-migration`, base `15ff3f173e512dfbc8aa3c3a043beabb20059f1f`, isolated worktree `/Users/michaelshepard/Documents/805-stripe-mercury-migration`. Owner authorized release/configuration. Dedicated805 migration20261120203721 is applied; real isolated Stripe test Checkout/webhook passed. Production flags keep Square selected and Stripe collection/sync/alerts disabled. Code d72cead9 is pushed to main and verified live on www.805shutters.com (deployment dpl_E1SqYCMfCCMoZbFzDYbu7QeEEfSQ). Live credentials/webhook and provider cutover remain pending. No real customer sends or money movement. See current migration handoff for the latest state.
@@ -38,7 +46,7 @@ No external Grok catalog was supplied or edited. Do not invent tool names. Map t
 | GET `/api/crm/stripe` | Authenticated, read-only evidence: account, livemode, canReview, truncated, requests, objects, events, sync, bank_matches, alerts. Reads up to 501 per collection to signal the 500-row view limit. |
 | POST `/api/crm/stripe` | Mike-only. `action:sync`; `action:expire,sessionId`; `action:clearance,targetId,evidence,confirmObligationsResolved:true`; or `action:bank,payoutId,bankTransactionId,bankDate,amountCents,evidence`. Server chooses account/actor. These mutate state and require appropriate task authority. Clearance records reviewed evidence; it does not cancel provider obligations itself. |
 | POST `/api/webhooks/stripe` | Raw Stripe signature, exact mode/account; persist supported event identity before ACK. No Grok substitution for provider evidence. |
-| GET/POST `/api/cron/stripe-payments` | Bearer cron secret, `STRIPE_SYNC_ENABLED=true`; bounded recovery and separately flagged owner alerts. Ten-minute Vercel cadence. Do not treat a successful invocation as fully reconciled history. |
+| GET/POST `/api/cron/stripe-payments` | Bearer cron secret, `STRIPE_SYNC_ENABLED=true`; bounded recovery and separately flagged owner alerts. The ten-minute Vercel schedule (`*/10 * * * *` on `/api/cron/stripe-payments/`) was removed; 805 Financial performs this through the 805 CRM Writer. Do not treat a successful invocation as fully reconciled history. |
 
 ## Production release sequence — approval/configuration gates
 

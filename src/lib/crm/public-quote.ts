@@ -361,7 +361,9 @@ type PublicSelectionMoney = ReturnType<typeof computeSelectionMoney> & { sourceT
 
 function computePublicSelectionMoney(pub: PublicQuote, lines: PublicQuoteLine[]): PublicSelectionMoney {
   const base = computeSelectionMoney(
-    lines.map((line) => ({ id: line.id, lineTotal: line.lineTotal, priceReady: line.priceReady })),
+    // Keep installation/shipping out of the discount base, just as the
+    // displayed contract does. Dropping fixedCharges changes an unchanged total.
+    lines,
     pub.adjustments,
   );
   const ratio = pub.subtotal > 0 ? base.subtotal / pub.subtotal : 0;
@@ -1922,6 +1924,15 @@ export async function acceptPublicQuote(
     throw new CrmAuthError(409, "This contract was updated since you opened it. Please refresh to review the new total before signing.");
   }
 
+  // Persist controlled-flow suppression before the signature transaction can
+  // enqueue its durable staff-alert retry.
+  if (input.notify === false) {
+    const { error: suppressionError } = await supabase.from("crm_quotes").update({
+      meta: { ...record(quote.meta), sold_sms_suppressed: true },
+    }).eq("id", quote.id).is("signed_at", null);
+    if (suppressionError) throw new CrmAuthError(502, "Notification suppression could not be saved.");
+    quote.meta = { ...record(quote.meta), sold_sms_suppressed: true };
+  }
   const claimToken = await claimTokenForResolvedQuote(supabase, quote, token);
 
   // Atomic claim: only the first request that flips signed_at from null wins

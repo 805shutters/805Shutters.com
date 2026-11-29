@@ -82,6 +82,8 @@ export function UnifiedActivityFeed({
   customerFiles,
   loading,
   error,
+  onLoadOlder,
+  onRawModeChange,
   onOpenCustomer
 }: {
   snapshot: CrmActivitySnapshot | null;
@@ -93,14 +95,19 @@ export function UnifiedActivityFeed({
   customerFiles: CrmCustomerFile[];
   loading?: boolean;
   error?: string | null;
+  onLoadOlder?: () => void;
+  onRawModeChange?: (raw: boolean) => void;
   onOpenCustomer: (customerName: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const latestFeedRef = useRef<UnifiedActivityEvent[]>([]);
+  const displayedPageRef = useRef<string | undefined>(undefined);
   const [activeFilter, setActiveFilter] = useState<UnifiedActivityFilter>("operations");
   const [displayedFeed, setDisplayedFeed] = useState<UnifiedActivityEvent[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [selectedCustomer, setSelectedCustomer] = useState<string | null>(null);
+
+  useEffect(() => { onRawModeChange?.(false); }, [onRawModeChange]);
 
   const feed = useMemo(
     () => buildUnifiedActivityFeed({
@@ -117,10 +124,14 @@ export function UnifiedActivityFeed({
 
   useEffect(() => {
     latestFeedRef.current = feed;
-    const next = reconcileDisplayedActivity(displayedFeed, feed, scrollRef.current?.scrollTop || 0);
+    if (!snapshot) { if (displayedFeed.length) setDisplayedFeed([]); setPendingCount(0); return; }
+    const page = JSON.stringify(snapshot.activityPage);
+    const historyLoaded = page !== displayedPageRef.current;
+    displayedPageRef.current = page;
+    const next = reconcileDisplayedActivity(displayedFeed, feed, historyLoaded ? 0 : scrollRef.current?.scrollTop || 0);
     setDisplayedFeed(next.feed);
     setPendingCount(next.pendingCount);
-  }, [displayedFeed, feed]);
+  }, [displayedFeed, feed, snapshot]);
 
   const visibleFeed = useMemo(
     () => filterUnifiedActivity(displayedFeed, activeFilter),
@@ -181,7 +192,7 @@ export function UnifiedActivityFeed({
             role="tab"
             aria-selected={activeFilter === tab.value}
             className={activeFilter === tab.value ? "active" : ""}
-            onClick={() => setActiveFilter(tab.value)}
+            onClick={() => { setActiveFilter(tab.value); onRawModeChange?.(tab.value === "all"); }}
             key={tab.value}
           >
             {tab.label}<span>{counts.get(tab.value) || 0}</span>
@@ -222,6 +233,7 @@ export function UnifiedActivityFeed({
               </span>
             </button>
           ); })}
+          {onLoadOlder && (snapshot?.activityPage?.events || snapshot?.activityPage?.businessEvents) ? <button type="button" className="crm-ghost-button" disabled={loading} onClick={onLoadOlder}>Load older activity</button> : null}
           {!visibleFeed.length && !loading ? <p className="crm-empty">No activity matches this filter yet.</p> : null}
           {loading && !displayedFeed.length ? <p className="crm-empty">Loading live activity…</p> : null}
         </div>
@@ -238,7 +250,7 @@ export function UnifiedActivityFeed({
               <div><dt>Payment history</dt><dd>{selectedPayments.length ? `${selectedPayments.length} payments · ${currency.format(selectedPayments.reduce((sum, event) => sum + (event.amount || 0), 0))}` : "No payments recorded"}</dd></div>
             </dl>
             <section><h4>Customer notes</h4>{selectedNotes.length ? <ul>{Array.from(new Set(selectedNotes)).map((note) => <li key={note}>{note}</li>)}</ul> : <p>None recorded.</p>}</section>
-            <section><h4>Complete timeline</h4><ol className="crm-activity-mini-timeline">{selectedTimeline.map((event) => <li key={`detail-${event.id}`}><time dateTime={event.timestamp}>{displayTimestamp(event.timestamp)}</time><strong>{event.typeLabel}</strong><span>{event.description}</span>{event.amount !== null ? <em>{currency.format(event.amount)}</em> : null}</li>)}</ol></section>
+            <section><h4>{snapshot?.activityPage?.events || snapshot?.activityPage?.businessEvents ? "Loaded timeline" : "Complete timeline"}</h4><ol className="crm-activity-mini-timeline">{selectedTimeline.map((event) => <li key={`detail-${event.id}`}><time dateTime={event.timestamp}>{displayTimestamp(event.timestamp)}</time><strong>{event.typeLabel}</strong><span>{event.description}</span>{event.amount !== null ? <em>{currency.format(event.amount)}</em> : null}</li>)}</ol></section>
             <button type="button" className="button secondary" onClick={() => onOpenCustomer(selectedCustomer)}>Open full customer file</button>
           </aside>
         ) : null}

@@ -1,10 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
+import { botSingleWriterGuard } from "@/lib/crm/bot-single-writers";
 import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
 import { crossesMarketingBoundary } from "@/lib/marketing-tracking";
 
 export function proxy(request: NextRequest) {
+  // Only Mercury POST bypasses the existing slash canonicalization. Keeping
+  // this method check here avoids relying on a caller-controlled header.
+  if (request.nextUrl.pathname === "/api/webhooks/mercury" && request.method !== "POST") {
+    const canonical = new URL(request.url);
+    canonical.pathname += "/";
+    return NextResponse.redirect(canonical, 308);
+  }
   const quoterDenied = quoterServiceGuard(request);
   if (quoterDenied) return quoterDenied;
+  const botDenied = botSingleWriterGuard(request);
+  if (botDenied) return botDenied;
 
   // Next's router falls back to a document navigation for a non-RSC response.
   // Apply this to prefetches too, so private content cannot enter the public

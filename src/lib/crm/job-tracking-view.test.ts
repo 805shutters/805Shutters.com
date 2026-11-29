@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBookkeepingRows } from "@/lib/crm/bookkeeping";
-import { buildJobTrackingView, filterJobTrackingView, trackingSafeUrl, type JobTrackingViewInput } from "@/lib/crm/job-tracking-view";
+import { buildJobTrackingView, filterJobTrackingView, focusJobTrackingView, trackingSafeUrl, type JobTrackingViewInput } from "@/lib/crm/job-tracking-view";
 import type { CrmBookkeepingRow, CrmCustomerFile, CrmJob, CrmOrderCogsEmail, CrmQuote } from "@/lib/crm/types";
 
 function job(overrides: Partial<CrmJob> = {}): CrmJob {
@@ -237,4 +237,16 @@ describe("job tracking projection", () => {
     expect(trackingSafeUrl("/quote/known-token")).toBe("/quote/known-token");
     expect(trackingSafeUrl("https://example.test/document")).toBe("https://example.test/document");
   });
+});
+
+it("staff job links open the right record before and after a quote is created", () => {
+  const jobs = [job({ status: "new" }), job({ id: "job-2", status: "new" })];
+  const unquoted = focusJobTrackingView(view({ jobs }), "job:job-1");
+  expect(unquoted).toHaveLength(1);
+  expect(unquoted[0].job?.id).toBe("job-1");
+  const sold = focusJobTrackingView(view({ jobs, quotes: [quote()], rows: [row()] }), "job:job-1");
+  expect(sold).toHaveLength(1);
+  expect(sold[0].job?.id).toBe("job-1");
+  expect(sold[0].quote?.id).toBe("quote-1");
+  expect(focusJobTrackingView(view({ jobs }), "job:missing")).toEqual([]);
 });

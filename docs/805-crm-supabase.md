@@ -89,13 +89,42 @@ CRM access is intentionally limited in code to exactly these three users:
 - `khill31@msn.com`
 
 The Quoter bot is not one of those users and does not get a `crm_profiles` row.
-It presents `QUOTER_SERVICE_TOKEN` and can call only the five
+It presents `QUOTER_SERVICE_TOKEN` and can call only the
 `/api/crm/quote-front-door/*` routes. The server hashes the environment value
 and the bearer token before comparing them. A missing or blank value fails
 closed. Put the secret in the Vercel project environment or the Grok vault, not
-in the repo. Before a write, the bot reads
+in the repo. That same secret is the 805 Quote Builder token. Before a write, the bot reads
 `GET /api/crm/quote-front-door/customers` once to check the token, retries that
 read once on 401 or 403, and stops without writing if the check still fails.
+
+Three database roles split later direct connections. They are created `NOLOGIN`
+with no password in the repo. `bot_crm_writer` may insert and update job tables,
+and may select, insert, or update the email-intake tables behind
+`POST /api/crm/email-intake/` (intake events, bookkeeping entries and payments,
+vendor order drafts, order-cost emails, installation-invoice emails, and activity
+events). `bot_quote_builder` may insert and update quote, line, and item tables,
+and may execute `create_quote_v2_draft`, `mutate_quote_v2_structure`,
+`set_sales_quote_line_price`, and the front-door field reads. `bot_fetch_readonly`
+may select the job and quote tables. None of the roles is granted `LOGIN` in the
+repo. Mike enables `LOGIN` and sets each password out of band.
+`set_sales_quote_line_price` has no `auth.role()` check, so a direct
+`bot_quote_builder` login could price any unlocked draft line. Do not approve
+that login until that is accepted. The migrations do not revoke `service_role`
+or `postgres` from tables. HTTP callers still use bearer tokens,
+not these roles: `EMAIL_INTAKE_BOT_TOKEN` may `POST /api/crm/email-intake/` only,
+`QUOTER_SERVICE_TOKEN` stays on the quote front door, and `FETCH_BOT_TOKEN` may
+`GET /api/crm/fetch/` only.
+
+Staff alerts are `POST /api/crm/staff-alert/` with `Authorization: Bearer <STAFF_ALERT_BOT_TOKEN>`.
+The route texts `MIKE_805_SALES_SMS_NUMBER` and `JESSICA_805_SALES_SMS_NUMBER` from the
+`TWILIO_805_*` account. Required JSON is `customer`, `job_number`, `from_bot`, `event_type`,
+and `missing`. Event types with a sale, sold, signed, signing, signature, or accepted token
+are rejected with 422. An empty specialist result uses `specialist_empty`, `specialist empty`,
+or `specialist no result`. That alert may also include `specialist` (for example Quoter, Fetch,
+or CFO), `summary` or `request`, an optional `reason`, and one customer or quote reference.
+It uses the same staff recipients and the 805 alert line. It does not text or email the customer.
+Quiet hours still hold the text until 7:00 AM Pacific. The same customer, job, missing list,
+and event type dedupe for 24 hours.
 
 Use this local readiness check after adding environment values and migrations:
 
@@ -192,8 +221,10 @@ amount, note, and created-by metadata.
 ## Installation email puller
 
 MTS installation invoices and completed service reports should be sent to `805shutters@gmail.com`. The CRM can
-pull that mailbox from the Bookkeeping tab or through the Vercel cron route at
-`/api/cron/installation-invoices`.
+pull that mailbox from the Bookkeeping tab. The route handler at
+`/api/cron/installation-invoices` remains in place.
+
+The hourly Vercel cron for `/api/cron/installation-invoices/` (`7 * * * *`) is retired. 805 Financial owns installation-invoice intake through the 805 CRM Writer.
 
 The puller:
 
