@@ -1,4 +1,5 @@
-import type { PaymentLinkActivity } from "@/lib/crm/payment-link-activity";
+import { loadOutstandingPaymentLinks } from "@/lib/crm/load-outstanding-payment-links";
+import type { OutstandingPaymentLink, PaymentLinkActivity } from "@/lib/crm/payment-link-activity";
 import {cardProvider} from '@/lib/finance/card-provider';
 import { validPaymentAmount, type CustomerPaymentChoice } from "@/lib/crm/customer-payment-request";
 import { NextRequest, NextResponse } from "next/server";
@@ -76,6 +77,9 @@ export async function GET(request:NextRequest) {
     // Opt-in keeps the existing mobile response lightweight. Only CRM staff can read this audit.
     let activity: PaymentLinkActivity[] = [];
     let activityError: string | null = null;
+    let outstandingLinks: OutstandingPaymentLink[] = [];
+    let outstandingLinksError: string | null = null;
+    let outstandingLinksLimited = false;
     if (request.nextUrl.searchParams.get("includeActivity") === "true") {
       const recent = await supabase.from("crm_payment_link_send_requests")
         .select("idempotency_key,quote_id,job_id,created_at,channel,payment_type,recipient,amount,status")
@@ -88,7 +92,16 @@ export async function GET(request:NextRequest) {
         amount: row.amount === null ? null : Number(row.amount), status: row.status,
       }));
     }
-    return NextResponse.json({results, activity, activityError, asOf: new Date().toISOString()}, {headers: {"Cache-Control": "private, no-store"}});
+    if (request.nextUrl.searchParams.get("includeActivity") === "true") {
+      try {
+        const outstanding = await loadOutstandingPaymentLinks(supabase, results);
+        outstandingLinks = outstanding.links;
+        outstandingLinksLimited = outstanding.limited;
+      } catch {
+        outstandingLinksError = "Outstanding payment links could not be loaded. Refresh to try again.";
+      }
+    }
+    return NextResponse.json({results, activity, activityError, outstandingLinks, outstandingLinksError, outstandingLinksLimited, asOf: new Date().toISOString()}, {headers: {"Cache-Control": "private, no-store"}});
   } catch(error){return crmAuthErrorResponse(error);}
 }
 

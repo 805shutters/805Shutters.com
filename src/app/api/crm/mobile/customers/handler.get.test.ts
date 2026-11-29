@@ -2,12 +2,14 @@ import { NextRequest } from 'next/server';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { GET } from './handler';
 import { CrmAuthError } from '@/lib/crm/auth';
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), load: vi.fn(), queue: vi.fn(), select: vi.fn(), order: vi.fn(), limit: vi.fn(), from: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), links: vi.fn(), load: vi.fn(), queue: vi.fn(), select: vi.fn(), order: vi.fn(), limit: vi.fn(), from: vi.fn() }));
 vi.mock('@/lib/crm/auth', async original => ({ ...await original<typeof import('@/lib/crm/auth')>(), requireCrmUser: mocks.auth }));
+vi.mock('@/lib/crm/load-outstanding-payment-links', () => ({ loadOutstandingPaymentLinks: mocks.links }));
 vi.mock('@/lib/crm/backend', () => ({ loadCrmDashboardData: mocks.load }));
 vi.mock('@/lib/crm/mobile-payment-queue', () => ({ buildMobilePaymentQueue: mocks.queue, filterMobilePaymentCustomers: (rows: unknown[]) => rows }));
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.links.mockResolvedValue({ links: [], limited: false });
   mocks.queue.mockReturnValue([{ id: 'customer' }]);
   mocks.from.mockReturnValue({ select: mocks.select });
   mocks.select.mockReturnValue({ order: mocks.order });
@@ -39,6 +41,7 @@ it('keeps balances available with an explicit warning when activity cannot load'
 it('does not read the send audit unless requested', async () => {
   await GET(new NextRequest('http://localhost/api/crm/mobile/customers'));
   expect(mocks.from).not.toHaveBeenCalled();
+  expect(mocks.links).not.toHaveBeenCalled();
 });
 it('rejects unauthenticated callers before querying customer or send data', async () => {
   mocks.auth.mockRejectedValue(new CrmAuthError(401, 'Authentication required'));
@@ -46,4 +49,11 @@ it('rejects unauthenticated callers before querying customer or send data', asyn
   expect(response.status).toBe(401);
   expect(mocks.load).not.toHaveBeenCalled();
   expect(mocks.from).not.toHaveBeenCalled();
+  expect(mocks.links).not.toHaveBeenCalled();
+});
+
+it('shows an explicit error instead of a false empty outstanding list when checkout reads fail', async () => {
+  mocks.links.mockRejectedValue(new Error('unavailable'));
+  const response = await GET(new NextRequest('http://localhost/api/crm/mobile/customers?includeActivity=true'));
+  expect(await response.json()).toMatchObject({ outstandingLinks: [], outstandingLinksError: expect.stringContaining('could not be loaded') });
 });

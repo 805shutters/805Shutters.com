@@ -17,6 +17,11 @@ const rows = [
 const activity: Record<string, unknown>[] = new URLSearchParams(location.search).has('prior-send') ? [{
   id: 'prior-send', quoteId: 'q2', jobId: 'j2', createdAt: '2026-11-28T17:00:00Z', channel: 'email', paymentType: 'balance', recipient: 't•••@example.test', amount: 2400, status: 'accepted',
 }] : [];
+const dayAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const outstandingLinks: {id: string; quoteId: string; jobId: string; amount: number; paymentType: string; firstSentAt: string; lastSentAt: string; lastChannel: string; status: string}[] = new URLSearchParams(location.search).has('prior-send') ? [
+  { id: 'link-two', quoteId: 'q2', jobId: 'j2', amount: 2400, paymentType: 'balance', firstSentAt: dayAgo(12), lastSentAt: dayAgo(2), lastChannel: 'email', status: 'open' },
+  { id: 'link-one', quoteId: 'q1', jobId: 'j1', amount: 3200, paymentType: 'deposit', firstSentAt: dayAgo(4), lastSentAt: dayAgo(4), lastChannel: 'text', status: 'open' },
+] : [];
 const history = { environment: 'sandbox', canReview: false, objects: [], allocations: [], payments: [], quotes: [], bankMatches: [], classifications: [], events: [], requests: [], credits: [], entries: [], alerts: [], smsConfigured: false, sync: { history_from: '2020-01-01T00:00:00Z', state: {} }, totals: { completedGrossCents: 0, assignedGrossCents: 0, knownFeeCents: 0, feesPending: 0, completedRefundCents: 0, pendingCount: 0 }, webhook: { configured: false, url: null } };
 (window as unknown as { paymentRequests: unknown[] }).paymentRequests = [];
 window.fetch = async (url, init) => {
@@ -25,6 +30,9 @@ window.fetch = async (url, init) => {
     (window as unknown as { paymentRequests: unknown[] }).paymentRequests.push(request);
     await new Promise(resolve => setTimeout(resolve, 150));
     if (new URLSearchParams(location.search).has('send-error')) return new Response(JSON.stringify({ message: 'Provider acceptance unknown. Review the audit before retrying.' }), { status: 502 });
+    const existingLink = outstandingLinks.find(link => link.quoteId === request.quoteId && link.jobId === request.jobId);
+    if (existingLink) Object.assign(existingLink, { lastSentAt: new Date().toISOString(), lastChannel: request.channel });
+    else outstandingLinks.push({ id: request.idempotencyKey, quoteId: request.quoteId, jobId: request.jobId, amount: request.expectedAmount, paymentType: request.paymentType, firstSentAt: new Date().toISOString(), lastSentAt: new Date().toISOString(), lastChannel: request.channel, status: 'open' });
     activity.unshift({ id: request.idempotencyKey, quoteId: request.quoteId, jobId: request.jobId, createdAt: new Date().toISOString(), channel: request.channel, paymentType: request.paymentType, recipient: request.expectedRecipient, amount: request.expectedAmount, status: 'accepted' });
     if (new URLSearchParams(location.search).has('paid-after-send')) {
       const row = rows.find(item => item.quoteId === request.quoteId)!;
@@ -32,7 +40,7 @@ window.fetch = async (url, init) => {
     }
     return new Response(JSON.stringify({ amount: request.expectedAmount, deliveryState: 'accepted', replayed: false }), { status: 200 });
   }
-  if (String(url).includes('/mobile/customers')) return new Response(JSON.stringify({ results: rows, activity, asOf: new Date().toISOString() }), { status: 200 });
+  if (String(url).includes('/mobile/customers')) return new Response(JSON.stringify({ results: rows, activity, outstandingLinks: outstandingLinks.filter(link => rows.some(row => row.quoteId === link.quoteId && row.outstanding > 0)), asOf: new Date().toISOString() }), { status: 200 });
   return new Response(JSON.stringify(history), { status: 200 });
 };
 createRoot(document.getElementById('root')!).render(<div className="crm-platinum-shell"><CrmNavigation activeTab="square" onNavigate={() => {}} onRefresh={() => {}} onSignOut={() => {}} busy={false} /><main className="crm-platinum-main"><div className="crm-platinum-topbar">Workspace / Payment Hub · Local test data</div><div className="crm-platinum-content"><SquareFinanceWorkspace session={{ access_token: 'fixture' } as Session} /></div></main></div>);

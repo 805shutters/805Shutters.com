@@ -6,7 +6,7 @@ import { Check, CheckCircle2, Clock3, CreditCard, Mail, MessageSquare, RefreshCw
 import type { MobilePaymentCustomer } from '@/lib/crm/mobile-payment-queue';
 import { mobilePhoneTarget } from '@/lib/crm/mobile-customers';
 import { paymentMoney as money, squarePaymentMessage, validPaymentAmount, type CustomerPaymentChoice } from '@/lib/crm/customer-payment-request';
-import { paymentLinkActivityLabel, type PaymentLinkActivity } from '@/lib/crm/payment-link-activity';
+import { outstandingAge, paymentLinkActivityLabel, type OutstandingPaymentLink, type PaymentLinkActivity } from '@/lib/crm/payment-link-activity';
 import styles from './CustomerPaymentsWorkspace.module.css';
 
 type Channel = 'text' | 'email';
@@ -23,6 +23,9 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2)
 
 export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   const [rows, setRows] = useState<MobilePaymentCustomer[]>([]);
+  const [links, setLinks] = useState<OutstandingPaymentLink[]>([]), [linksError, setLinksError] = useState('');
+  const [linksLimited, setLinksLimited] = useState(false);
+  const [listView, setListView] = useState<'links' | 'customers'>('links');
   const [activity, setActivity] = useState<PaymentLinkActivity[]>([]), [activityError, setActivityError] = useState('');
   const [query, setQuery] = useState(''), [filter, setFilter] = useState<Filter>('owing');
   const [selected, setSelected] = useState<string | null>(null);
@@ -52,6 +55,8 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
         setRows(data.results); setAsOf(data.asOf);
         setActivityError(data.activityError || '');
         if (!data.activityError) setActivity(data.activity || []);
+        setLinksError(data.outstandingLinksError || ''); setLinksLimited(Boolean(data.outstandingLinksLimited));
+        if (!data.outstandingLinksError) setLinks(data.outstandingLinks || []);
       }
     } catch (e) { if (!pending.signal.aborted) setError(e instanceof Error ? e.message : 'Could not load customer payments.'); }
     finally { if (!pending.signal.aborted) setLoading(false); }
@@ -61,9 +66,11 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   const term = query.trim().toLowerCase();
   const owing = rows.filter(row => row.sold && !row.archived && row.outstanding !== null && row.outstanding > 0);
   const owingIds = new Set(owing.map(row => row.id));
-  const filtered = rows.filter(row => (filter === 'all' || (owingIds.has(row.id)
-    && (filter === 'owing' || filter === 'deposit' && row.deposit > 0 || filter === 'balance' && row.balance > 0)))
-    && (!term || [row.name, row.project, row.phone, row.email, row.address].some(value => value?.toLowerCase().includes(term))));
+  const linksByKey = new Map(links.map(link => [`${link.quoteId}:${link.jobId}`, link]));
+  const filtered = rows.filter(row => (listView === 'links' ? linksByKey.has(`${row.quoteId}:${row.jobId}`) : (filter === 'all' || (owingIds.has(row.id)
+    && (filter === 'owing' || filter === 'deposit' && row.deposit > 0 || filter === 'balance' && row.balance > 0))))
+    && (!term || [row.name, row.project, row.phone, row.email, row.address].some(value => value?.toLowerCase().includes(term))))
+    .sort((a, b) => listView === 'links' ? Date.parse(linksByKey.get(`${a.quoteId}:${a.jobId}`)!.firstSentAt) - Date.parse(linksByKey.get(`${b.quoteId}:${b.jobId}`)!.firstSentAt) : 0);
   const lastSends = new Map<string, PaymentLinkActivity>();
   for (const item of activity) {
     const key = `${item.quoteId}:${item.jobId}`;
@@ -71,7 +78,8 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   }
   const current = rows.find(row => row.id === selected);
   const history = current ? activity.filter(item => matches(item, current)) : [];
-  const previouslySent = history.some(item => item.status === 'accepted');
+  const selectedLink = current ? linksByKey.get(`${current.quoteId}:${current.jobId}`) : undefined;
+  const previouslySent = Boolean(selectedLink) || history.some(item => item.status === 'accepted');
   const amount = current ? kind === 'custom' ? Number(custom) : kind === 'full' ? current.outstanding : current[kind] : null;
   const amountValid = validPaymentAmount(amount) && current?.outstanding !== null && amount <= (current?.outstanding ?? 0);
   const recipient = current ? channel === 'text' ? current.phone : current.email : null;
@@ -79,14 +87,15 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   // Only an unresolved attempt locks navigation. A successful send has a separate review step for resends.
   const locked = sending || (attempt !== null && !accepted);
   const formLocked = locked || accepted;
-  const ready = Boolean(current && eligible(current) && amountValid && contactValid && !loading && !error && !activityError);
+  const ready = Boolean(current && eligible(current) && amountValid && contactValid && !loading && !error && !activityError && !linksError);
   const message = current && amountValid ? squarePaymentMessage(current.name, '[Secure payment link]', {
     amount: amount!, paymentType: kind === 'deposit' ? 'deposit' : 'balance', customAmount: kind === 'custom', fullAmount: kind === 'full',
   }) : null;
 
   function choose(row: MobilePaymentCustomer) {
     if (locked) return;
-    const prior = lastSends.get(`${row.quoteId}:${row.jobId}`);
+    const link = linksByKey.get(`${row.quoteId}:${row.jobId}`);
+    const prior = link ? { amount: link.amount, paymentType: link.paymentType, channel: link.lastChannel } : lastSends.get(`${row.quoteId}:${row.jobId}`);
     const priorAmount = prior?.amount;
     const canReuseAmount = validPaymentAmount(priorAmount) && priorAmount <= (row.outstanding ?? 0);
     const nextKind: CustomerPaymentChoice = canReuseAmount
@@ -116,6 +125,7 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
         createdAt: new Date().toISOString(), channel: request.channel, paymentType: request.paymentType, recipient: result.recipient || request.expectedRecipient,
         amount: result.amount, status: 'accepted',
       } as PaymentLinkActivity, ...items.filter(item => item.id !== request.idempotencyKey)]);
+      void refresh();
       setNotice(`${request.channel === 'text' ? 'Text' : 'Email'} provider accepted the ${money(result.amount)} payment link${result.replayed ? ' (previous send confirmed; no new message sent)' : ''}. Delivery is not yet confirmed.`);
     } catch (e) { setSendError(e instanceof Error ? e.message : 'Could not confirm the send. Check this request before trying again.'); }
     finally { sendingRef.current = false; setSending(false); }
@@ -132,31 +142,38 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
     {loading && <p className={styles.muted} role="status">{rows.length ? 'Refreshing balances…' : 'Loading customers and balances…'}</p>}
     {error && <p className={styles.error} role="alert">{error} <button className={styles.button} disabled={locked} onClick={() => void refresh()}>Try again</button></p>}
     {activityError && <p className={styles.error} role="alert">{activityError}</p>}
+    {linksError && <p className={styles.error} role="alert">{linksError}</p>}
     {locked && !sending && <p className={styles.pendingBanner}><Clock3 size={18} aria-hidden="true" />A send needs confirmation. Check its status in the payment panel before sending another message.</p>}
     <div className={styles.layout} data-selected={Boolean(current)}>
       <div className={styles.list}>
-        <header className={styles.listHeader}><h2>Customers</h2><span>{filtered.length} {filtered.length === 1 ? 'result' : 'results'}</span></header>
+        <header className={styles.listHeader}><h2>{listView === 'links' ? 'Outstanding payment links' : 'Customers'}</h2><span>{filtered.length} {filtered.length === 1 ? 'result' : 'results'}</span></header>
+        <div className={styles.listViews} aria-label="Customer list view"><button aria-pressed={listView === 'links'} onClick={() => setListView('links')}>Outstanding links</button><button aria-pressed={listView === 'customers'} onClick={() => { setListView('customers'); setFilter('all'); }}>All customers</button></div>
+        {listView === 'links' && <p className={styles.listHint}>Oldest first · Select a customer to follow up.</p>}
+        {listView === 'links' && linksLimited && <p className={styles.listHint}>Showing outstanding links from the latest 1,000 payment requests.</p>}
         <div className={styles.toolbar}>
           <label className={styles.search}><Search size={18} aria-hidden="true" /><input aria-label="Search customer payments" placeholder="Search name, job, email…" value={query} onChange={e => setQuery(e.target.value)} /></label>
-          <select aria-label="Payment status" value={filter} onChange={e => setFilter(e.target.value as Filter)}><option value="owing">All outstanding payments</option><option value="deposit">Deposit outstanding</option><option value="balance">Balance outstanding</option><option value="all">All customers</option></select>
+          {listView === 'customers' && <select aria-label="Payment status" value={filter} onChange={e => setFilter(e.target.value as Filter)}><option value="owing">All outstanding payments</option><option value="deposit">Deposit outstanding</option><option value="balance">Balance outstanding</option><option value="all">All customers</option></select>}
         </div>
         <div className={styles.customerList}>{filtered.map(row => {
+          const link = linksByKey.get(`${row.quoteId}:${row.jobId}`);
           const lastSent = lastSends.get(`${row.quoteId}:${row.jobId}`);
           return <article key={row.id} className={`${styles.row} ${current?.id === row.id ? styles.selected : ''}`}>
-            <div className={styles.person}><span className={styles.avatar} aria-hidden="true">{initials(row.name)}</span><div><strong>{row.name}</strong><p className={styles.muted}>{row.project}</p></div><div className={styles.rowAmount}><strong>{!row.sold ? '—' : row.outstanding === null ? 'Unverified' : money(row.outstanding)}</strong><span>outstanding</span></div></div>
+            <div className={styles.person}><span className={styles.avatar} aria-hidden="true">{initials(row.name)}</span><div><button className={styles.customerName} disabled={locked || loading || Boolean(error) || !eligible(row)} onClick={() => choose(row)} aria-label={`Review payment for ${row.name}, ${row.project}`}>{row.name}</button><p className={styles.muted}>{row.project}</p></div><div className={styles.rowAmount}><strong>{!row.sold ? '—' : row.outstanding === null ? 'Unverified' : money(listView === 'links' && link ? link.amount : row.outstanding)}</strong><span>{listView === 'links' ? 'link amount' : 'outstanding'}</span></div></div>
+            {listView === 'links' && link && <div className={styles.linkAge}><strong><Clock3 size={15} aria-hidden="true" />{outstandingAge(link.firstSentAt)}</strong><span>First sent {stamp(link.firstSentAt)}</span>{link.lastSentAt !== link.firstSentAt && <span>Last sent {stamp(link.lastSentAt)} · {link.lastChannel === 'text' ? 'Text' : 'Email'}</span>}{link.status === 'expired' && <span className={styles.expired}>Link expired · A fresh checkout is needed</span>}</div>}
             <p className={styles.rowNote}>{row.products.join(' · ') || 'Customer payment'}</p>
             <div className={styles.rowFooter}><span className={styles.badge} data-paid={row.paidInFull}>{row.archived ? 'Archived' : !row.sold ? 'Sale not recorded' : row.outstanding === null ? 'Needs review' : row.outstanding <= 0 ? row.paidInFull ? 'Paid in full' : 'No balance' : row.deposit > 0 ? 'Deposit due' : 'Balance due'}</span>
-              <button className={styles.rowAction} disabled={locked || loading || Boolean(error) || !eligible(row)} onClick={() => choose(row)} aria-label={`${lastSent ? 'Resend' : 'Send'} payment link to ${row.name}, ${row.project}`}>{lastSent ? <RefreshCw size={14} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}{row.paidInFull ? 'Fully paid' : lastSent ? 'Resend link' : 'Send link'}</button></div>
-            {lastSent && <p className={styles.lastSent}><Clock3 size={13} aria-hidden="true" />Last {lastSent.channel === 'text' ? 'text' : 'email'} accepted · {stamp(lastSent.createdAt)}</p>}
+              <button className={styles.rowAction} disabled={locked || loading || Boolean(error) || !eligible(row)} onClick={() => choose(row)} aria-label={`${lastSent || link ? 'Resend' : 'Send'} payment link to ${row.name}, ${row.project}`}>{lastSent || link ? <RefreshCw size={14} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}{row.paidInFull ? 'Fully paid' : lastSent || link ? 'Resend link' : 'Send link'}</button></div>
+            {lastSent && listView === 'customers' && <p className={styles.lastSent}><Clock3 size={13} aria-hidden="true" />Last {lastSent.channel === 'text' ? 'text' : 'email'} accepted · {stamp(lastSent.createdAt)}</p>}
             {!eligible(row) && row.outstanding !== null && row.outstanding > 0 && <p className={styles.rowNote}>{row.archived ? 'Restore this job before requesting payment.' : !row.sold ? 'Record the sale before requesting payment here.' : 'A linked customer contract is needed to send a payment link.'}</p>}
           </article>;
         })}</div>
-        {!loading && !error && !filtered.length && <div className={styles.emptyList}><Search size={24} aria-hidden="true" /><strong>No customers found</strong><p>Try a different name or payment status.</p><button className={styles.button} onClick={() => { setQuery(''); setFilter('owing'); }}>Clear filters</button></div>}
+        {!loading && !error && !linksError && !filtered.length && <div className={styles.emptyList}><Search size={24} aria-hidden="true" /><strong>{listView === 'links' && !term ? 'No outstanding links' : 'No customers found'}</strong><p>{listView === 'links' && !term ? 'Sent, unpaid requests appear here. Open All customers to send a new link.' : 'Try a different name or payment status.'}</p><button className={styles.button} onClick={() => { setQuery(''); setFilter('all'); setListView('customers'); }}>View all customers</button></div>}
       </div>
       <aside className={styles.panel} ref={panel} tabIndex={-1} aria-label="Send payment link">
         {current ? <>
           <header className={styles.panelHeading}><div><span className={styles.eyebrow}>{previouslySent ? 'FOLLOW UP' : 'NEW REQUEST'}</span><h2>{accepted ? 'Your link is on its way' : previouslySent ? 'Resend a payment link' : 'Request a payment'}</h2></div><button className={styles.iconButton} aria-label="Close payment panel" disabled={locked} onClick={closeRequest}><X size={20} /></button></header>
           <div className={styles.customerHeading}><span className={styles.avatar} aria-hidden="true">{initials(current.name)}</span><div><strong>{current.name}</strong><p className={styles.muted}>{current.project}</p></div></div>
+          {selectedLink && <p className={styles.selectedLinkAge}>{outstandingAge(selectedLink.firstSentAt)} · First sent {stamp(selectedLink.firstSentAt)}</p>}
           {notice && <div className={styles.notice} role="status"><CheckCircle2 size={21} aria-hidden="true" /><div><strong>Accepted for sending</strong><p>{notice}</p></div></div>}
           <dl className={styles.summary}><div><dt>Contract total</dt><dd>{money(current.contractTotal)}</dd></div><div><dt>Received</dt><dd>{current.paid === null ? 'Not verified' : money(current.paid)}</dd></div><div><dt>Still owed</dt><dd>{current.outstanding === null ? 'Not verified' : money(current.outstanding)}</dd></div></dl>
           <div className={styles.composer}>
