@@ -98,13 +98,22 @@ in the repo. That same secret is the 805 Quote Builder token. Before a write, th
 read once on 401 or 403, and stops without writing if the check still fails.
 
 Three database roles split later direct connections. They are created `NOLOGIN`
-with no password in the repo. `bot_crm_writer` may insert and update job tables.
-`bot_quote_builder` may insert and update quote, line, and item tables.
-`bot_fetch_readonly` may select those tables. Mike enables `LOGIN` and sets each
-password out of band. The migration does not revoke `service_role` or `postgres`.
-HTTP callers still use bearer tokens, not these roles: `EMAIL_INTAKE_BOT_TOKEN`
-may `POST /api/crm/email-intake/` only, `QUOTER_SERVICE_TOKEN` stays on the quote
-front door, and `FETCH_BOT_TOKEN` may `GET /api/crm/fetch/` only.
+with no password in the repo. `bot_crm_writer` may insert and update job tables,
+and may select, insert, or update the email-intake tables behind
+`POST /api/crm/email-intake/` (intake events, bookkeeping entries and payments,
+vendor order drafts, order-cost emails, installation-invoice emails, and activity
+events). `bot_quote_builder` may insert and update quote, line, and item tables,
+and may execute `create_quote_v2_draft`, `mutate_quote_v2_structure`,
+`set_sales_quote_line_price`, and the front-door field reads. `bot_fetch_readonly`
+may select the job and quote tables. None of the roles is granted `LOGIN` in the
+repo. Mike enables `LOGIN` and sets each password out of band.
+`set_sales_quote_line_price` has no `auth.role()` check, so a direct
+`bot_quote_builder` login could price any unlocked draft line. Do not approve
+that login until that is accepted. The migrations do not revoke `service_role`
+or `postgres` from tables. HTTP callers still use bearer tokens,
+not these roles: `EMAIL_INTAKE_BOT_TOKEN` may `POST /api/crm/email-intake/` only,
+`QUOTER_SERVICE_TOKEN` stays on the quote front door, and `FETCH_BOT_TOKEN` may
+`GET /api/crm/fetch/` only.
 
 Staff alerts are `POST /api/crm/staff-alert/` with `Authorization: Bearer <STAFF_ALERT_BOT_TOKEN>`.
 The route texts `MIKE_805_SALES_SMS_NUMBER` and `JESSICA_805_SALES_SMS_NUMBER` from the

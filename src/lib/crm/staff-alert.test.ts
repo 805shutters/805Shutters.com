@@ -785,6 +785,7 @@ describe("staff alert migration", () => {
     const emailIntakePayments = "20261129020000_email_intake_invoice_payment.sql";
     const writers = "20261129140000_bot_single_writer_roles.sql";
     const locked = "20261129150000_lock_security_definer_functions.sql";
+    const grants = "20261129160000_bot_role_function_grants.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
@@ -792,8 +793,9 @@ describe("staff alert migration", () => {
     expect(names.includes(emailIntakePayments)).toBe(true);
     expect(names.includes(writers)).toBe(true);
     expect(names.includes(locked)).toBe(true);
+    expect(names.includes(grants)).toBe(true);
     for (const name of names) {
-      if (name !== file && name !== customerEmail && name !== concierge && name !== emailIntake && name !== emailIntakePayments && name !== writers && name !== locked) expect(file > name).toBe(true);
+      if (name !== file && name !== customerEmail && name !== concierge && name !== emailIntake && name !== emailIntakePayments && name !== writers && name !== locked && name !== grants) expect(file > name).toBe(true);
     }
     expect(customerEmail > file).toBe(true);
     expect(concierge > customerEmail).toBe(true);
@@ -801,6 +803,7 @@ describe("staff alert migration", () => {
     expect(emailIntakePayments > emailIntake).toBe(true);
     expect(writers > emailIntakePayments).toBe(true);
     expect(locked > writers).toBe(true);
+    expect(grants > locked).toBe(true);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");

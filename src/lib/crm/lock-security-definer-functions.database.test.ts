@@ -137,10 +137,11 @@ async function asRole<T>(role: string, run: () => Promise<T>) {
   }
 }
 
-it("sorts last and only revokes the two RPCs", () => {
+it("sorts after the bot roles and only revokes the two RPCs", () => {
   const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
-  expect(names.at(-1)).toBe(migrationName);
+  expect(names).toContain(migrationName);
   expect(migrationName > "20261129140000_bot_single_writer_roles.sql").toBe(true);
+  expect("20261129160000_bot_role_function_grants.sql" > migrationName).toBe(true);
   const executable = executableMigration();
   expect(executable).toContain(`revoke all on function ${commission}`);
   expect(executable).toContain("from public, anon, authenticated");
