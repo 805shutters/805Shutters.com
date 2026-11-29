@@ -45,13 +45,23 @@ describe("Ken reconciled monthly ledger", () => {
     expect(result.history[0].allocations).toHaveLength(1);
     expect(source).toEqual(before);
   });
-  it("requires paid, complete and closed, and flags missing dates without inventing them", () => {
-    for (const patch of [{isPaidInFull:false},{isInstallationComplete:false,completedAt:null},{jobStatus:"installed" as const}]) expect(ledger([{...row(),...patch}]).people.ken.items).toHaveLength(0);
-    const result=ledger([{...row(),jobClosedAt:null}]);
-    expect(result.kenMonthly?.items).toHaveLength(0);
-    expect(result.kenMonthly?.review[0].reason).toMatch(/Missing/);
+  it("requires paid and closed, ignores install proof, and uses the close date", () => {
+    for (const patch of [{isPaidInFull:false},{jobStatus:"installed" as const}]) expect(ledger([{...row(),...patch}]).people.ken.items).toHaveLength(0);
+    const closedAt = "2026-09-10T20:00:00Z";
+    const unproven = {...row(), isInstallationComplete:false, completedAt:null, installationMatchedAt:null, installationMatchStatus:"unmatched" as const, payments:[] as ReturnType<typeof row>["payments"]};
+    expect(ledger([unproven]).people.ken.items[0]).toMatchObject({eligibleAt:closedAt, dueDate:"2026-10-01", owedAmount:100, remainingAmount:100});
+    const laterProof = {...row(), completedAt:"2026-10-21T19:00:00Z", installationMatchedAt:"2026-10-21T19:00:00Z", payments:[{...payableFixtureRow().payments[0], amount:1000, paid_at:"2026-10-20"}]};
+    expect(kenPayableReadiness(laterProof)).toMatchObject({ready:true, eligibleAt:closedAt, reviewReason:null});
+    expect(ledger([laterProof]).people.ken.items[0].dueDate).toBe("2026-10-01");
+    const quoteOnly = payableFixtureRow({id:"weekas", source:"crm_quote", quoteId:"weekas-quote", quoteNumber:"805-0300", customerName:"Weekas", jobId:"weekas-job", jobStatus:"closed", jobClosedAt:"2026-11-12T20:00:00Z", total:2500, isPaidInFull:true, isInstallationComplete:false, completedAt:null, installationMatchedAt:null, installationMatchStatus:"unmatched", payments:[], creditsIn:[]});
+    const november = buildOwnerPayablesLedger({rows:[quoteOnly], kenPayments:[], commissionPayments:[], now:"2026-11-29T19:00:00Z"});
+    expect(november.people.ken.items[0]).toMatchObject({quoteNumber:"805-0300", customerName:"Weekas", owedAmount:250, eligibleAt:"2026-11-12T20:00:00Z", dueDate:"2026-12-01", remainingAmount:250, paidAmount:0});
+    const missingClose = ledger([{...row(), jobClosedAt:null}]);
+    expect(missingClose.kenMonthly?.items).toHaveLength(0);
+    expect(missingClose.kenMonthly?.review[0].reason).toMatch(/Missing closure date/);
+    expect(kenPayableReadiness({...row(), jobClosedAt:null}).eligibleAt).toBeNull();
   });
-  it("assigns completion after September payment to October and uses Pacific month boundaries", () => {
+  it("assigns a September close to the October ledger and uses Pacific month boundaries", () => {
     expect(ledger().kenMonthly?.items[0].dueDate).toBe("2026-10-01");
     expect(nextKenDueDate("2026-10-01T01:00:00Z")).toBe("2026-10-01");
     expect(nextKenDueDate("2026-10-01T08:00:00Z")).toBe("2026-11-01");

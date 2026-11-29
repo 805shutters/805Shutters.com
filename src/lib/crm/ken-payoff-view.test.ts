@@ -11,8 +11,15 @@ describe("Ken payoff view",()=>{
   const before=structuredClone(ledger); const view=kenPayoffView([row()],ledger);
   expect(view.ready).toHaveLength(1); expect(view.total).toBe(100); expect(ledger).toEqual(before);
  });
- it("excludes stale unpaid, reopened and shipped jobs even if the monthly response includes them",()=>{
-  for(const changed of [{isPaidInFull:false},{jobStatus:"ordered" as const},{completedAt:null,isInstallationComplete:false}]) expect(kenPayoffView([{...row(),...changed}],build()).total).toBe(0);
+ it("excludes unpaid and reopened jobs even if the monthly response includes them",()=>{
+  for(const changed of [{isPaidInFull:false},{jobStatus:"ordered" as const}]) expect(kenPayoffView([{...row(),...changed}],build()).total).toBe(0);
+ });
+ it("keeps a paid closed quote with no bookkeeping install proof on the ready list",()=>{
+  const quoteOnly={...row(),id:"weekas",source:"crm_quote" as const,quoteId:"weekas",quoteNumber:"805-0300",customerName:"Weekas",isInstallationComplete:false,completedAt:null,installationMatchedAt:null,installationMatchStatus:"unmatched" as const,payments:[]};
+  const ledger=buildOwnerPayablesLedger({rows:[quoteOnly],kenPayments:[],commissionPayments:[],now:"2026-09-20"});
+  const view=kenPayoffView([quoteOnly],ledger);
+  expect(view.ready).toHaveLength(1);
+  expect(view.ready[0].item).toMatchObject({quoteNumber:"805-0300",eligibleAt:"2026-09-10",owedAmount:100,remainingAmount:100});
  });
  it("keeps future dues and fully paid jobs out of the ready ledger",()=>{
   const ledger=build(); ledger.kenMonthly!.items[0].dueDate="2026-11-01";
