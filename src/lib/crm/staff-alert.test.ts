@@ -629,25 +629,37 @@ describe("customer email staff alerts", () => {
 });
 
 describe("staff alert migration", () => {
-  it("adds crm_staff_alerts without altering existing CRM tables", () => {
-    const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql"));
+  it("adds crm_staff_alerts after every older migration and does not alter other tables", () => {
+    const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
     const file = "20261128223000_crm_staff_alerts.sql";
     const customerEmail = "20261129000100_crm_staff_alert_customer_email.sql";
     const concierge = "20261129003000_crm_concierge_appointment_webhook.sql";
     const emailIntake = "20261129010000_crm_email_intake.sql";
     const emailIntakePayments = "20261129020000_email_intake_invoice_payment.sql";
     const writers = "20261129140000_bot_single_writer_roles.sql";
+    const escalations = "20261129150000_crm_staff_escalations.sql";
+    const guards = "20261129150100_crm_function_execution_guards.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
     expect(names.includes(emailIntake)).toBe(true);
     expect(names.includes(emailIntakePayments)).toBe(true);
     expect(names.includes(writers)).toBe(true);
+    expect(names.includes(escalations)).toBe(true);
+    expect(names.includes(guards)).toBe(true);
+    for (const name of names) {
+      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, escalations, guards].includes(name)) {
+        expect(file > name).toBe(true);
+      }
+    }
     expect(customerEmail > file).toBe(true);
     expect(concierge > customerEmail).toBe(true);
     expect(emailIntake > concierge).toBe(true);
     expect(emailIntakePayments > emailIntake).toBe(true);
     expect(writers > emailIntakePayments).toBe(true);
+    expect(escalations > writers).toBe(true);
+    expect(guards > escalations).toBe(true);
+    expect(names.at(-1)).toBe(guards);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");

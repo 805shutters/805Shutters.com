@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 const db = new PGlite();
 const signature = "public.crm_create_commission_payment_batch(text,date,date,numeric,text,text,jsonb,jsonb)";
-const migration = readFileSync("supabase/migrations/20261128224004_crm_function_execution_guards.sql", "utf8");
+const migration = readFileSync("supabase/migrations/20261129150100_crm_function_execution_guards.sql", "utf8");
 const original = readFileSync("supabase/migrations/20260621010000_create_partner_payment_allocations.sql", "utf8");
 const functionSql = original.match(/create or replace function public\.crm_create_commission_payment_batch\([\s\S]*?\$\$;/)?.[0];
 const blockedRoles = ["anon", "authenticated", "bot_crm_writer", "bot_quote_builder", "bot_fetch_readonly"];

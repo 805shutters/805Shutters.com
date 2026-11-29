@@ -26,8 +26,19 @@ it("guards the real route and schedules an hourly trailing-slash URL", async () 
   vi.stubEnv("CRON_SECRET", "cron-test");
   expect((await GET(request())).status).toBe(401);
   expect((await GET(request("wrong"))).status).toBe(401);
-  const config = JSON.parse(readFileSync("vercel.json", "utf8"));
+  const config = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons: { path: string; schedule: string }[] };
   expect(config.crons).toContainEqual({ path: "/api/cron/escalations/", schedule: "0 * * * *" });
+  for (const retired of [
+    "stripe-payments",
+    "square-payments",
+    "stripe-payment-alerts",
+    "ken-payment-review",
+    "overdue-alerts",
+    "weekly-sales",
+    "installation-invoices",
+  ]) {
+    expect(config.crons.find((cron) => cron.path.includes(retired))).toBeUndefined();
+  }
 });
 it("does not query CRM before authorization", async () => {
   const { deps } = harness();

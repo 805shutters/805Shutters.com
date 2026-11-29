@@ -6,7 +6,7 @@ const db = new PGlite();
 const job = "00000000-0000-4000-8000-000000000001";
 const quote = "00000000-0000-4000-8000-000000000002";
 const alt = "00000000-0000-4000-8000-000000000003";
-const migration = "supabase/migrations/20261128223001_crm_staff_escalations.sql";
+const migration = "supabase/migrations/20261129150000_crm_staff_escalations.sql";
 
 beforeAll(async () => {
   await db.exec(`
