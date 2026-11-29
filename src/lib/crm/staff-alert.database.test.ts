@@ -106,6 +106,20 @@ it("stores customer-email fields without requiring them on other alerts", async 
   `)).rejects.toThrow(/crm_staff_alerts_customer_email_shape/);
 });
 
+it("stores specialist_empty without an event-type allow list", async () => {
+  await db.exec(`
+    insert into public.crm_staff_alerts
+      (status, customer, job_number, missing, from_bot, event_type, dedupe_key, sent_at, twilio_sids, summary)
+    values
+      ('sent', 'TEST', '805-TEST', array['go-live test'], 'codex-verify', 'specialist_empty', 'specialist-empty-key', now(), array['SM9'], 'specialist: Quoter'),
+      ('sent', 'TEST', '805-TEST', array['go-live test'], 'codex-verify', 'specialist empty', 'specialist-empty-space-key', now(), array['SM9'], null);
+  `);
+  const saved = await db.query<{ event_type: string }>(
+    "select event_type from crm_staff_alerts where dedupe_key like 'specialist-empty%' order by event_type",
+  );
+  expect(saved.rows.map((row) => row.event_type)).toEqual(["specialist empty", "specialist_empty"]);
+});
+
 it("keeps staff SMS replies service-role only and idempotent on the Twilio sid", async () => {
   await db.exec(`
     insert into public.crm_staff_alert_replies

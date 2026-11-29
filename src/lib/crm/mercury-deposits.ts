@@ -12,9 +12,8 @@ import {
   paidOn,
   type MercuryTransactionEvent,
 } from "@/lib/finance/mercury";
+import { sendMercuryOwnerAlertSms } from "@/lib/crm/mercury-owner-alert-sms";
 import { insertReceivedPayment } from "@/lib/crm/received-payment";
-import { toE164 } from "@/lib/notify/phone";
-import { sendSms } from "@/lib/notify/twilio";
 
 const CLOSED_QUOTE_STATUSES = new Set(["archived", "lost"]);
 const QUOTE_PAGE = 1000;
@@ -47,18 +46,14 @@ type QuoteCandidate = {
 };
 
 /**
- * Owner text, not a customer text. Payment alerts and Mike's weekly sales
- * text use sendSms({ ownerAlert: true }). The destination is
- * MIKE_805_SALES_SMS_NUMBER. Overdue alerts are a separate internal email
- * and are not used here.
+ * Owner text, not a customer text. The destination is MIKE_805_SALES_SMS_NUMBER.
+ * MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED must be exactly "true" to use
+ * TWILIO_805_*. Otherwise this stays on today's owner-alert sender.
+ * Overdue alerts are a separate internal email and are not used here.
  */
 async function alertOwner(body: string): Promise<boolean> {
-  const to = toE164(process.env.MIKE_805_SALES_SMS_NUMBER);
-  if (!to) return false;
   try {
-    const result = await sendSms({ to, ownerAlert: true, body, timeoutMs: 4000 });
-    // An uncertain provider response may already have been accepted.
-    return result.sent || result.uncertain === true;
+    return await sendMercuryOwnerAlertSms(body);
   } catch {
     return false;
   }

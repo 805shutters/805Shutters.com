@@ -628,6 +628,169 @@ describe("customer email staff alerts", () => {
   });
 });
 
+describe("specialist empty staff alerts", () => {
+  const goLiveBody = {
+    customer: "TEST",
+    job_number: "805-TEST",
+    missing: ["go-live test"],
+    from_bot: "codex-verify",
+    event_type: "specialist empty",
+  };
+  const goLiveText = "805 ALERT | TEST | 805-TEST | missing: go-live test | from codex-verify";
+
+  it.each(["specialist_empty", "specialist empty", "specialist no result", "Specialist-No-Result"])(
+    "accepts %s and texts Mike and Jessica on the 805 line",
+    async (eventType) => {
+      const { deps, store } = harness();
+      const fetch = twilioOk();
+      const response = await handleStaffAlert(request({ ...goLiveBody, event_type: eventType }, TOKEN), deps);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: "sent", sids: ["SM1", "SM2"] });
+      expect(store.rows[0]).toMatchObject({
+        status: "sent",
+        event_type: eventType,
+        customer: "TEST",
+        job_number: "805-TEST",
+        reply_code: null,
+        from_address: null,
+        recipient_phones: [MIKE, JESSICA],
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const calls = fetch.mock.calls.map((call) => ({
+        url: String(call[0]),
+        form: new URLSearchParams(call[1].body),
+      }));
+      expect(calls.map((call) => call.form.get("To"))).toEqual([MIKE, JESSICA]);
+      for (const call of calls) {
+        expect(call.form.get("Body")).toBe(goLiveText);
+        expect(call.form.get("Body")).not.toContain("Reply to this text");
+        expect(call.form.get("From")).toBe(FROM);
+        expect(call.form.get("From")).not.toBe(OWNER_ALERT_FROM_PHONE);
+        expect(call.url).toContain(`/Accounts/${ACCOUNT}/`);
+        expect(call.url).not.toContain(SHARED_ACCOUNT);
+      }
+    },
+  );
+
+  it("keeps a non-sale event type and still rejects a sale token", async () => {
+    const { deps, store } = harness();
+    const fetch = twilioOk();
+    const allowed = await handleStaffAlert(request({ ...alertBody, event_type: "color_gap" }, TOKEN), deps);
+    expect(allowed.status).toBe(200);
+    const rejected = await handleStaffAlert(request({ ...goLiveBody, event_type: "specialist sold" }, TOKEN), deps);
+    expect(rejected.status).toBe(422);
+    expect(await rejected.json()).toMatchObject({ status: "rejected", error: "Sale and contract-signing events are not texted." });
+    expect(store.rows.map((row) => row.status)).toEqual(["sent", "rejected"]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("includes the specialist, request, and optional reason for staff only", async () => {
+    const { deps, store } = harness();
+    const fetch = twilioOk();
+    const response = await handleStaffAlert(request({
+      event_type: "specialist_empty",
+      from_bot: "concierge",
+      specialist: "Quoter",
+      customer: "Ada Lovelace",
+      job_number: "805-100",
+      missing: ["empty result"],
+      summary: "Plantation shutters for the living room",
+      reason: "No matching products",
+    }, TOKEN), deps);
+    expect(response.status).toBe(200);
+    const text = "805 ALERT | Ada Lovelace | 805-100 | missing: empty result | specialist: Quoter | Plantation shutters for the living room | reason: No matching products | from concierge";
+    expect(new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body")).toBe(text);
+    expect(store.rows[0]).toMatchObject({
+      summary: "specialist: Quoter | Plantation shutters for the living room | reason: No matching products",
+      reply_code: null,
+      recipient_phones: [MIKE, JESSICA],
+    });
+    expect(text).not.toContain("Reply to this text");
+  });
+
+  it("accepts one customer or quote reference", async () => {
+    const { deps, store } = harness();
+    const fetch = twilioOk();
+    const response = await handleStaffAlert(request({
+      event_type: "specialist_empty",
+      from_bot: "concierge",
+      specialist: "Fetch",
+      reference: "805-A2K",
+      missing: ["empty result"],
+      request: "Where is my quote?",
+    }, TOKEN), deps);
+    expect(response.status).toBe(200);
+    expect(store.rows[0]).toMatchObject({
+      customer: "805-A2K",
+      job_number: "805-A2K",
+      summary: "specialist: Fetch | Where is my quote?",
+      reply_code: null,
+    });
+    expect(new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body")).toBe(
+      "805 ALERT | 805-A2K | 805-A2K | missing: empty result | specialist: Fetch | Where is my quote? | from concierge",
+    );
+    const byQuote = await handleStaffAlert(request({
+      event_type: "specialist no result",
+      from_bot: "concierge",
+      customer: "Ada Lovelace",
+      quote: "805-0172",
+      missing: ["empty result"],
+    }, TOKEN), deps);
+    expect(byQuote.status).toBe(200);
+    expect(store.rows[1]).toMatchObject({ customer: "Ada Lovelace", job_number: "805-0172", summary: null });
+    expect(fetch.mock.calls.map((call) => new URLSearchParams(call[1].body).get("To"))).toEqual([MIKE, JESSICA, MIKE, JESSICA]);
+  });
+
+  it("dedupes specialist_empty and specialist empty for the same customer, job, and missing list", async () => {
+    const { deps, store } = harness();
+    const fetch = twilioOk();
+    const first = await handleStaffAlert(request({ ...goLiveBody, event_type: "specialist_empty" }, TOKEN), deps);
+    expect(first.status).toBe(200);
+    const duplicate = await handleStaffAlert(request(goLiveBody, TOKEN), deps);
+    expect(await duplicate.json()).toMatchObject({ status: "deduped" });
+    expect(store.rows.map((row) => row.status)).toEqual(["sent", "deduped"]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds the same staff text until 7:00 AM Pacific", async () => {
+    const { deps, store, clock } = harness("2026-01-16T04:00:00.000Z");
+    const fetch = twilioOk();
+    const held = await handleStaffAlert(request({
+      ...goLiveBody,
+      specialist: "CFO",
+      summary: "Deposit question",
+    }, TOKEN), deps);
+    expect(await held.json()).toMatchObject({ status: "held", deliver_at: "2026-01-16T15:00:00.000Z" });
+    expect(fetch).not.toHaveBeenCalled();
+    clock.now = new Date("2026-01-16T15:00:00.000Z");
+    const delivered = await deliverHeldStaffAlerts(deps);
+    expect(await delivered.json()).toEqual({ status: "ok", delivered: 1, failed: 0 });
+    const text = "805 ALERT | TEST | 805-TEST | missing: go-live test | specialist: CFO | Deposit question | from codex-verify";
+    expect(new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body")).toBe(text);
+    expect(new URLSearchParams(fetch.mock.calls[1]?.[1].body).get("To")).toBe(JESSICA);
+    expect(store.rows[0]?.recipient_phones).toEqual([MIKE, JESSICA]);
+  });
+
+  it("returns validation errors for a bad specialist empty body", async () => {
+    const { deps, store } = harness();
+    const cases: Array<[unknown, string]> = [
+      [{ event_type: "specialist_empty", from_bot: "concierge", missing: ["empty result"] }, "A customer or quote reference is required."],
+      [{ ...goLiveBody, missing: "  " }, "missing must be a string or an array of strings."],
+      [{ ...goLiveBody, specialist: 4 }, "specialist must be text."],
+      [{ ...goLiveBody, reason: { why: "none" } }, "reason must be text."],
+      [{ ...goLiveBody, summary: "s".repeat(601) }, "summary is too long."],
+      [{ ...goLiveBody, summary: "Plantation shutters", request: "A different request" }, "summary and request disagree."],
+      [{ ...goLiveBody, specialist: "Q".repeat(81) }, "specialist is too long."],
+    ];
+    for (const [body, error] of cases) {
+      const response = await handleStaffAlert(request(body, TOKEN), deps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+    }
+    expect(store.rows).toEqual([]);
+  });
+});
+
 describe("staff alert migration", () => {
   it("adds crm_staff_alerts after every older migration and does not alter other tables", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
@@ -668,6 +831,7 @@ describe("staff alert migration", () => {
     expect(added).not.toContain("references public.");
     const sql = readFileSync(`supabase/migrations/${file}`, "utf8").toLowerCase();
     expect(sql).toContain("create table public.crm_staff_alerts");
+    expect(sql).not.toMatch(/event_type in\s*\(/);
     expect(sql).toContain("enable row level security");
     expect(sql).toContain("force row level security");
     expect(sql).toContain("grant select, insert, update, delete on public.crm_staff_alerts to service_role");

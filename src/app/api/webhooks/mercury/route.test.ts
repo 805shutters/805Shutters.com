@@ -11,6 +11,11 @@ vi.mock("@/lib/notify/twilio", () => ({ sendSms: vi.fn() }));
 
 const SECRET = "test-mercury-webhook-secret";
 const OWNER = "+18055550101";
+const STAFF = "+18055550102";
+const ACCOUNT_805 = `AC${"4".repeat(32)}`;
+const SERVICE_805 = `MG60d4${"a".repeat(28)}`;
+const FROM_805 = "+18055550199";
+const TOKEN_805 = "test-805-token";
 const TRANSACTION = "1d3042b6-af63-11f0-89d2-3503f2fcfef7";
 const JANE = "bbbbbbbb-2222-4222-8222-222222222222";
 const JANE_JOB = "cccccccc-3333-4333-8333-333333333333";
@@ -150,6 +155,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -392,4 +398,80 @@ it("retries the owner text without posting a second payment", async () => {
   expect(db.paymentInserts).toEqual([]);
   expect(sendSms).toHaveBeenCalledTimes(2);
   expect(vi.mocked(sendSms).mock.calls.every((call) => call[0].to === OWNER && call[0].ownerAlert === true)).toBe(true);
+});
+
+function reviewDeposit() {
+  return transaction("create", "evt-flag", { ...deposit, status: "sent", postedAt: POSTED_AT, counterpartyName: "805-555-0999" });
+}
+
+it("keeps today's sender and makes no 805 Twilio call when the flag is off", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "false");
+  vi.stubEnv("TWILIO_805_ACCOUNT_SID", ACCOUNT_805);
+  vi.stubEnv("TWILIO_805_AUTH_TOKEN", TOKEN_805);
+  vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", SERVICE_805);
+  vi.stubEnv("TWILIO_805_FROM_PHONE", FROM_805);
+  vi.stubEnv("JESSICA_805_SALES_SMS_NUMBER", STAFF);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const response = await POST(signedRequest(reviewDeposit()));
+  expect(response.status).toBe(200);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(sendSms).toHaveBeenCalledTimes(1);
+  expect(sendSms).toHaveBeenCalledWith(expect.objectContaining({ to: OWNER, ownerAlert: true }));
+  expect(vi.mocked(sendSms).mock.calls[0][0].to).not.toBe(STAFF);
+});
+
+it("sends the owner text through TWILIO_805 when the flag is on", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "true");
+  vi.stubEnv("TWILIO_805_ACCOUNT_SID", ACCOUNT_805);
+  vi.stubEnv("TWILIO_805_AUTH_TOKEN", TOKEN_805);
+  vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", SERVICE_805);
+  vi.stubEnv("TWILIO_805_FROM_PHONE", FROM_805);
+  vi.stubEnv("JESSICA_805_SALES_SMS_NUMBER", STAFF);
+  vi.stubEnv("TWILIO_ACCOUNT_SID", `AC${"2".repeat(32)}`);
+  vi.stubEnv("MTS_TWILIO_ACCOUNT_SID", `AC${"9".repeat(32)}`);
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ sid: "SM805" }));
+  vi.stubGlobal("fetch", fetchMock);
+  const response = await POST(signedRequest(reviewDeposit()));
+  expect(response.status).toBe(200);
+  expect(sendSms).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const form = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+  expect(String(fetchMock.mock.calls[0][0])).toContain(`/Accounts/${ACCOUNT_805}/`);
+  expect(String(fetchMock.mock.calls[0][0])).not.toContain(`AC${"2".repeat(32)}`);
+  expect(String(fetchMock.mock.calls[0][0])).not.toContain(`AC${"9".repeat(32)}`);
+  expect(form.get("To")).toBe(OWNER);
+  expect(form.get("To")).not.toBe("+18055550999");
+  expect(form.get("To")).not.toBe(STAFF);
+  expect(form.get("From")).toBe(FROM_805);
+  expect(form.get("MessagingServiceSid")).toBe(SERVICE_805);
+  expect(db.tables.crm_bank_credits[0].owner_alerted_for).toBe("needs_review");
+});
+
+it("logs and does not call Twilio when the flag is on and 805 config is missing", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "true");
+  vi.stubEnv("TWILIO_805_ACCOUNT_SID", "");
+  vi.stubEnv("TWILIO_805_AUTH_TOKEN", "");
+  vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", "");
+  vi.stubEnv("TWILIO_805_FROM_PHONE", "");
+  vi.stubEnv("TWILIO_ACCOUNT_SID", `AC${"2".repeat(32)}`);
+  vi.stubEnv("TWILIO_AUTH_TOKEN", "shared-token");
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(signedRequest(reviewDeposit()));
+  expect(response.status).toBe(503);
+  expect(await response.text()).toBe("Owner alert was not sent. Retry required.");
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(sendSms).not.toHaveBeenCalled();
+  const logged = error.mock.calls.flat().join(" ");
+  expect(logged).toContain("805 Twilio configuration is incomplete.");
+  expect(logged).not.toContain("shared-token");
+  expect(db.tables.crm_bank_credits[0].owner_alerted_for).toBeNull();
 });
