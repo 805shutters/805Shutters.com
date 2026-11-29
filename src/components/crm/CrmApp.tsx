@@ -936,6 +936,7 @@ export function CrmApp({
   const [activePaymentPerson, setActivePaymentPerson] = useState<CrmPaymentPerson>(initialPaymentPerson);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
+  const [startupError, setStartupError] = useState<string | null>(null);
   const [authSetupMessage, setAuthSetupMessage] = useState<string | null>(null);
   const [emailLoginMessage, setEmailLoginMessage] = useState<string | null>(null);
   const [emailLoginBusy, setEmailLoginBusy] = useState(false);
@@ -1404,6 +1405,7 @@ export function CrmApp({
     sessionIdentityRef.current = null;
     crmLoadedRef.current = false;
     setSession(null);
+    setStartupError(null);
     setUser(null);
     setData(null);
     setKenPayoffData(null);
@@ -1414,6 +1416,7 @@ export function CrmApp({
   }
 
   async function loadCrm(activeSession: Session) {
+    setStartupError(null);
     setMessage(null);
     const sessionResult = await crmFetch<CrmUser>(activeSession, "/api/crm/session");
     if (isKenMode && !isKenCrmEmail(sessionResult.email)) {
@@ -1689,6 +1692,7 @@ export function CrmApp({
       sessionIdentityRef.current = null;
       crmLoadedRef.current = false;
       setSession(null);
+      setStartupError(null);
       setUser(null);
       setData(null);
       dashboardDataRef.current = null;
@@ -1703,7 +1707,7 @@ export function CrmApp({
         return;
       }
 
-      setMessage(crmLoadErrorMessage(error));
+      setStartupError(crmLoadErrorMessage(error));
     }
 
     async function consumeEmailOtpCallback() {
@@ -1776,6 +1780,7 @@ export function CrmApp({
           });
       } else {
         crmLoadedRef.current = false;
+        setStartupError(null);
         setUser(null);
         setData(null);
         dashboardDataRef.current = null;
@@ -3253,13 +3258,15 @@ export function CrmApp({
     );
   }
 
-  if (message && !data && !activeJobsSnapshot) {
+  // Calendar and payoff screens intentionally load without dashboard snapshots.
+  // Action feedback must never stand in for a failed startup authorization/load.
+  if (startupError) {
     return (
       <div className="crm-app-shell">
         <section className="crm-login-panel">
           <p className="eyebrow">{isKenMode ? "Ken Portal" : "805 CRM"}</p>
           <h1>CRM access is blocked.</h1>
-          <p>{message}</p>
+          <p>{startupError}</p>
           <button type="button" onClick={signOut}>
             Sign Out
           </button>
