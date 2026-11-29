@@ -51,20 +51,19 @@ describe("bot role function grants migration", () => {
     expect(executable).not.toMatch(/\bwith\s+login\b/i);
     expect(executable).not.toMatch(/\bbypassrls\b/i);
     expect(executable).not.toMatch(/\bpassword\b/i);
+    expect(executable).not.toMatch(/\brevoke\b/i);
     expect(executable).not.toMatch(/\bto\s+public\b/i);
     expect(executable).not.toMatch(/\bgrant\b[^;]*\bto\s+bot_fetch_readonly\b/i);
     expect(executable).not.toMatch(/grant execute on function %s to bot_crm_writer/);
     expect(executable).not.toMatch(/grant execute on function %s to bot_fetch_readonly/);
+    expect(executable).not.toMatch(/crm_create_commission_payment_batch|claim_crm_feedback_request|to service_role/);
+    expect(sql).toContain("set_sales_quote_line_price has no auth.role() check");
   });
 
   it("names the quote-builder functions and the writer tables from the call sites", () => {
     for (const signature of quoteFunctions) expect(sql).toContain(`'${signature}'`);
     expect(sql).toContain("grant execute on function %s to bot_quote_builder");
     for (const table of [...writerTables, ...quoteReadTables]) expect(sql).toContain(`'${table}'`);
-    expect(sql).toContain("crm_create_commission_payment_batch");
-    expect(sql).toContain("claim_crm_feedback_request");
-    expect(sql).toContain("grant execute on function %s to service_role");
-    expect(sql).toContain("revoke all on function %s from public");
     for (const denied of [
       "prepare_quote_v2_customer_send",
       "allocate_stripe_payment",

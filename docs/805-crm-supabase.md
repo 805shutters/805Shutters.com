@@ -107,9 +107,10 @@ and may execute `create_quote_v2_draft`, `mutate_quote_v2_structure`,
 `set_sales_quote_line_price`, and the front-door field reads. `bot_fetch_readonly`
 may select the job and quote tables. None of the roles is granted `LOGIN` in the
 repo. Mike enables `LOGIN` and sets each password out of band.
-`crm_create_commission_payment_batch` is revoked from `public`, `anon`, and
-`authenticated` and left with `service_role`. The migrations do not revoke
-`service_role` or `postgres` from tables. HTTP callers still use bearer tokens,
+`set_sales_quote_line_price` has no `auth.role()` check, so a direct
+`bot_quote_builder` login could price any unlocked draft line. Do not approve
+that login until that is accepted. The migrations do not revoke `service_role`
+or `postgres` from tables. HTTP callers still use bearer tokens,
 not these roles: `EMAIL_INTAKE_BOT_TOKEN` may `POST /api/crm/email-intake/` only,
 `QUOTER_SERVICE_TOKEN` stays on the quote front door, and `FETCH_BOT_TOKEN` may
 `GET /api/crm/fetch/` only.

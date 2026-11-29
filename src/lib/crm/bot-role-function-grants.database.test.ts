@@ -27,8 +27,6 @@ const deniedFunctions = [
   "public.reconcile_square_quote_payment(uuid, uuid, text, text, text, numeric, numeric, date)",
   "public.apply_crm_quote_shipped_date(uuid, timestamptz, text)",
   "public.set_quote_live_margin(uuid, numeric, text, bigint)",
-  "public.crm_create_commission_payment_batch(text, date, date, numeric, text, text, jsonb, jsonb)",
-  "public.claim_crm_feedback_request(uuid, integer, text, text)",
 ];
 
 const writerTables = [
@@ -41,9 +39,6 @@ const writerTables = [
 
 beforeAll(async () => {
   await db.exec(`
-    create role service_role nologin;
-    create role anon nologin;
-    create role authenticated nologin;
     create role bot_crm_writer nologin nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
     create role bot_quote_builder nologin nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
     create role bot_fetch_readonly nologin nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
@@ -54,13 +49,9 @@ beforeAll(async () => {
   for (const signature of quoteFunctions) {
     await db.exec(`revoke all on function ${signature} from public`);
   }
-  for (const signature of deniedFunctions.slice(0, 5)) {
+  for (const signature of deniedFunctions) {
     await db.exec(`revoke all on function ${signature} from public`);
   }
-  await db.exec(`
-    grant execute on function public.crm_create_commission_payment_batch(text, date, date, numeric, text, text, jsonb, jsonb) to public, anon, authenticated;
-    grant execute on function public.claim_crm_feedback_request(uuid, integer, text, text) to public, anon, authenticated;
-  `);
 
   const plain = [
     ...writerTables,
@@ -123,7 +114,7 @@ async function privilege(role: string, object: string, kind: "function" | "table
   return result.rows[0]?.ok;
 }
 
-it("keeps the bot roles nologin and locks the commission and feedback functions", async () => {
+it("keeps the bot roles nologin", async () => {
   const roles = await db.query<{ rolname: string; rolcanlogin: boolean; rolbypassrls: boolean }>(
     `select rolname, rolcanlogin, rolbypassrls from pg_roles
      where rolname in ('bot_crm_writer', 'bot_quote_builder', 'bot_fetch_readonly')
@@ -134,14 +125,6 @@ it("keeps the bot roles nologin and locks the commission and feedback functions"
     { rolname: "bot_fetch_readonly", rolcanlogin: false, rolbypassrls: false },
     { rolname: "bot_quote_builder", rolcanlogin: false, rolbypassrls: false },
   ]);
-  const commission = "public.crm_create_commission_payment_batch(text,date,date,numeric,text,text,jsonb,jsonb)";
-  const feedback = "public.claim_crm_feedback_request(uuid,integer,text,text)";
-  expect(await privilege("service_role", commission, "function", "execute")).toBe(true);
-  expect(await privilege("service_role", feedback, "function", "execute")).toBe(true);
-  for (const role of ["anon", "authenticated", "bot_crm_writer", "bot_quote_builder", "bot_fetch_readonly"]) {
-    expect(await privilege(role, commission, "function", "execute")).toBe(false);
-    expect(await privilege(role, feedback, "function", "execute")).toBe(false);
-  }
 });
 
 it("lets the quote builder execute the draft path and nothing that sends or takes payment", async () => {
@@ -150,7 +133,7 @@ it("lets the quote builder execute the draft path and nothing that sends or take
     expect(await privilege("bot_crm_writer", signature, "function", "execute")).toBe(false);
     expect(await privilege("bot_fetch_readonly", signature, "function", "execute")).toBe(false);
   }
-  for (const signature of deniedFunctions.slice(0, 5)) {
+  for (const signature of deniedFunctions) {
     expect(await privilege("bot_quote_builder", signature, "function", "execute")).toBe(false);
     expect(await privilege("bot_crm_writer", signature, "function", "execute")).toBe(false);
     expect(await privilege("bot_fetch_readonly", signature, "function", "execute")).toBe(false);

@@ -50,14 +50,10 @@
 --   Trigger functions stay as they are. An insert does not need execute
 --   on the trigger function.
 --
--- crm_create_commission_payment_batch stays executable by service_role.
--- src/lib/crm/backend.ts calls it that way. Execute is removed from
--- public, anon, and authenticated before any of these roles can log in.
--- claim_crm_feedback_request is the other non-trigger security-definer
--- function the go-live note found callable by anon. The feedback route
--- calls it as service_role. The trigger functions crm_task_business_event,
--- crm_capture_installer_revision, and crm_fulfillment_scope_event are not
--- locked here.
+-- set_sales_quote_line_price has no auth.role() check. Execute is its only
+-- gate, and the function prices any unlocked draft line, not only the
+-- shipping row the HTTP client allows. Do not turn LOGIN on for
+-- bot_quote_builder until that is accepted.
 
 do $bot_role_function_grants$
 declare
@@ -67,7 +63,6 @@ declare
   privs text;
   policy text;
   seq record;
-  fn record;
   quote_functions text[] := array[
     'public.create_quote_v2_draft(text, uuid, jsonb)',
     'public.mutate_quote_v2_structure(uuid, bigint, text, uuid, jsonb)',
@@ -132,33 +127,6 @@ begin
   then
     raise exception 'bot roles are missing. Apply 20261129140000_bot_single_writer_roles.sql first.';
   end if;
-  if not exists (select 1 from pg_roles where rolname = 'service_role') then
-    raise exception 'service_role is missing. The commission and feedback locks would remove their caller.';
-  end if;
-
-  if to_regprocedure('public.crm_create_commission_payment_batch(text, date, date, numeric, text, text, jsonb, jsonb)') is null then
-    raise exception 'crm_create_commission_payment_batch(text, date, date, numeric, text, text, jsonb, jsonb) is not installed.';
-  end if;
-  if to_regprocedure('public.claim_crm_feedback_request(uuid, integer, text, text)') is null then
-    raise exception 'claim_crm_feedback_request(uuid, integer, text, text) is not installed.';
-  end if;
-
-  for fn in
-    select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as signature
-    from pg_proc p
-    join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public'
-      and p.proname in ('crm_create_commission_payment_batch', 'claim_crm_feedback_request')
-  loop
-    execute format('revoke all on function %s from public', fn.signature);
-    if exists (select 1 from pg_roles where rolname = 'anon') then
-      execute format('revoke all on function %s from anon', fn.signature);
-    end if;
-    if exists (select 1 from pg_roles where rolname = 'authenticated') then
-      execute format('revoke all on function %s from authenticated', fn.signature);
-    end if;
-    execute format('grant execute on function %s to service_role', fn.signature);
-  end loop;
 
   foreach sig in array quote_functions loop
     if to_regprocedure(sig) is null then
