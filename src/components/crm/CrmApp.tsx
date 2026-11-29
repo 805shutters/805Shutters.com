@@ -2602,7 +2602,7 @@ export function CrmApp({
         })
       });
 
-      const { event: savedAppointment } = await crmFetch<{ event: CrmCalendarEvent & { customerConfirmation?: { sent: boolean; error?: string; skipped?: string } } }>(session, "/api/crm/calendar", {
+      const { event: savedAppointment } = await crmFetch<{ event: CrmCalendarEvent & { customerConfirmation?: { sent: boolean; error?: string; skipped?: string }; staffNotification?: { sent: boolean; deliveries: { rep: string; result: { sent: boolean } }[] } } }>(session, "/api/crm/calendar", {
         method: "POST",
         body: JSON.stringify({
           job_id: job.id,
@@ -2622,7 +2622,9 @@ export function CrmApp({
       form.reset();
       setSelectedCalendarSlot(null);
       await refresh();
-      setMessage(savedAppointment.customerConfirmation?.sent ? "Appointment saved. Customer confirmation accepted for sending." : "Appointment saved. Customer confirmation was not sent.");
+      const failedStaff = savedAppointment.staffNotification?.deliveries.filter(delivery => !delivery.result.sent).map(delivery => delivery.rep) || [];
+      const confirmationMessage = savedAppointment.customerConfirmation?.sent ? "Appointment saved. Customer confirmation accepted for sending." : "Appointment saved. Customer confirmation was not sent.";
+      setMessage(`${confirmationMessage}${failedStaff.length ? ` Staff text was not sent to ${failedStaff.join(" and ")}.` : ""}`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Appointment could not be saved.");
       await refresh();

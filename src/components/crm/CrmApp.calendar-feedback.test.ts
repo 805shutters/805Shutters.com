@@ -8,6 +8,7 @@ const harness = vi.hoisted(() => ({
   session: { access_token: 'test-token', user: { id: 'test-user' } } as Session,
   authChanged: (_event: string, _session: Session | null) => {},
   sessionStatus: 200, saveStatus: 200, confirmationSent: true,
+  staffSent: true,
   selectSlot: null as null | ((slot: unknown) => void),
   refresh: vi.fn(async () => null),
 }));
@@ -34,14 +35,14 @@ let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.useFakeTimers();
   window.history.replaceState({}, '', '/crm/calendar/');
-  harness.sessionStatus = 200; harness.saveStatus = 200; harness.confirmationSent = true;
+  harness.sessionStatus = 200; harness.saveStatus = 200; harness.confirmationSent = true; harness.staffSent = true;
   harness.selectSlot = null; harness.refresh.mockClear();
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.includes('/session/')) return Response.json(harness.sessionStatus === 200
       ? { email: '805@805shutters.com' } : { message: 'This account is not authorized.' }, { status: harness.sessionStatus });
     if (url.includes('/jobs/') && init?.method === 'POST') return Response.json({ job: { id: 'fixture-job' } });
     if (url.includes('/calendar/') && init?.method === 'POST') return Response.json(harness.saveStatus === 200
-      ? { event: { id: 'fixture-event', customerConfirmation: { sent: harness.confirmationSent } } }
+      ? { event: { id: 'fixture-event', customerConfirmation: { sent: harness.confirmationSent }, staffNotification: { sent: harness.staffSent, deliveries: [{ rep: 'Jessica', result: { sent: harness.staffSent } }] } } }
       : { message: 'Appointment could not be saved.' }, { status: harness.saveStatus });
     return Response.json({});
   });
@@ -61,6 +62,13 @@ async function saveAppointment() {
   await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
 }
 describe('calendar action feedback and CRM access', () => {
+  it('shows a staff notification failure while preserving the saved appointment', async () => {
+    harness.staffSent = false;
+    await mount(); await saveAppointment();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Staff text was not sent to Jessica.');
+    expect(host.textContent).toContain('Customer confirmation accepted for sending.');
+    expect(host.querySelector('[data-testid="calendar"]')).not.toBeNull();
+  });
   it.each([true, false])('keeps the calendar open after a saved appointment (confirmation sent: %s)', async sent => {
     harness.confirmationSent = sent;
     await mount(); await saveAppointment();

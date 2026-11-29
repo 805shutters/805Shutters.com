@@ -2780,7 +2780,10 @@ export async function createCrmCalendarEvent(
     }
   });
 
-  return { ...data, customerConfirmation } as CrmCalendarEvent & { customerConfirmation: typeof customerConfirmation };
+  return { ...data, customerConfirmation, staffNotification: assignedSalespersonSms } as CrmCalendarEvent & {
+    customerConfirmation: typeof customerConfirmation;
+    staffNotification: typeof assignedSalespersonSms;
+  };
 }
 
 export async function rescheduleCrmCalendarEvent(

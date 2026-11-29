@@ -29,6 +29,14 @@ describe("salesRepSmsNumberForName", () => {
     expect(salesRepSmsNumberForName("", env)).toBeNull();
     expect(salesRepSmsNumberForName("Installer", env)).toBeNull();
   });
+
+  it("uses appointment recipients while shared escalation numbers remain paused", () => {
+    const paused = { MIKE_805_SALES_SMS_NUMBER: "paused", JESSICA_805_SALES_SMS_NUMBER: "paused",
+      MIKE_805_APPOINTMENT_SMS_NUMBER: "8055552222", JESSICA_805_APPOINTMENT_SMS_NUMBER: "8055551111" };
+    expect(salesRepSmsNumberForName("Mike", paused)).toBe("8055552222");
+    expect(salesRepSmsNumberForName("Jessica", paused)).toBe("8055551111");
+    expect(salesRepSmsNumberForName("Mike", { ...paused, MIKE_805_APPOINTMENT_SMS_NUMBER: "" })).toBeNull();
+  });
 });
 
 describe("assignmentRecipientReps", () => {
@@ -80,12 +88,19 @@ describe("sendCalendarAssignmentSms routing", () => {
     expect(result.deliveries.map((delivery) => delivery.rep)).toEqual(["Mike"]);
   });
 
-  it("drops a recipient whose number is not configured", async () => {
+  it("records a skipped recipient whose number is not configured", async () => {
     process.env.JESSICA_805_SALES_SMS_NUMBER = "8055551111";
     // Mike's number intentionally unset.
 
     const result = await sendCalendarAssignmentSms({ ...baseInput, assignedTo: "Jessica" });
-    expect(result.deliveries.map((delivery) => delivery.rep)).toEqual(["Jessica"]);
+    expect(result.deliveries.find(delivery => delivery.rep === "Mike")?.result).toEqual({ sent: false, skipped: "invalid or missing destination phone" });
+  });
+
+  it("deduplicates normalized phone numbers", async () => {
+    process.env.JESSICA_805_SALES_SMS_NUMBER = "805-555-1111";
+    process.env.MIKE_805_SALES_SMS_NUMBER = "+18055551111";
+    const result = await sendCalendarAssignmentSms({ ...baseInput, assignedTo: "Jessica" });
+    expect(result.deliveries).toHaveLength(1);
   });
 
   it("skips entirely when the assignee maps to no recipients", async () => {

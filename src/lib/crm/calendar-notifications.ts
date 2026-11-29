@@ -1,5 +1,6 @@
 import { isMikeAlertRecipient } from "@/lib/notify/owner-alert-routing";
 import { sendSms, SmsResult } from "@/lib/notify/twilio";
+import { toE164 } from "@/lib/notify/phone";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 type EnvMap = Record<string, string | undefined>;
@@ -22,8 +23,10 @@ export type CalendarAssignmentSmsInput = {
 export function salesRepSmsNumberForName(assignedTo: string | null | undefined, env: EnvMap = process.env): string | null {
   const normalized = String(assignedTo || "").trim().toLowerCase();
   if (!normalized || normalized === "unassigned") return null;
-  if (normalized.includes("jessica")) return env.JESSICA_805_SALES_SMS_NUMBER || null;
-  if (normalized.includes("mike")) return env.MIKE_805_SALES_SMS_NUMBER || null;
+  // Appointment controls are independent of the shared escalation recipients.
+  // An explicitly empty appointment override disables that recipient.
+  if (normalized.includes("jessica")) return (env.JESSICA_805_APPOINTMENT_SMS_NUMBER ?? env.JESSICA_805_SALES_SMS_NUMBER) || null;
+  if (normalized.includes("mike")) return (env.MIKE_805_APPOINTMENT_SMS_NUMBER ?? env.MIKE_805_SALES_SMS_NUMBER) || null;
   return null;
 }
 
@@ -126,15 +129,20 @@ export async function sendCalendarAssignmentSms(
   // and de-duping if two reps happen to share the same number.
   const seenNumbers = new Set<string>();
   const targets: { rep: string; to: string }[] = [];
+  const skipped: CalendarAssignmentSmsResult["deliveries"] = [];
   for (const rep of reps) {
-    const to = salesRepSmsNumberForName(rep);
-    if (!to || seenNumbers.has(to)) continue;
+    const to = toE164(salesRepSmsNumberForName(rep));
+    if (!to) {
+      skipped.push({ rep, result: { sent: false, skipped: "invalid or missing destination phone" } });
+      continue;
+    }
+    if (seenNumbers.has(to)) continue;
     seenNumbers.add(to);
     targets.push({ rep, to });
   }
 
   if (!targets.length) {
-    return { sent: false, deliveries: [], skipped: "no configured sms numbers for recipients" };
+    return { sent: false, deliveries: skipped, skipped: "no configured sms numbers for recipients" };
   }
 
   const body = buildCalendarAssignmentSms(input);
@@ -142,7 +150,7 @@ export async function sendCalendarAssignmentSms(
     targets.map(async ({ rep, to }) => ({ rep, result: await sendSms({ to, body, ...(rep === "Mike" ? { ownerAlert: true } : {}) }) }))
   );
 
-  return { sent: deliveries.some((delivery) => delivery.result.sent), deliveries };
+  return { sent: deliveries.some((delivery) => delivery.result.sent), deliveries: [...deliveries, ...skipped] };
 }
 
 const PACIFIC_TIME_ZONE = "America/Los_Angeles";
