@@ -123,7 +123,7 @@ describe("technical measure mobile controls", () => {
     expect(component).toContain('HEADER_DETAIL_KEYS = new Set(["supplier", "manufacturer"])');
     expect(styles).toContain(".technical-measure-line-meta");
     expect(service).toContain("panel_config: details.panel_config");
-    expect(service).toContain("legacyOptions = detailRecord(priceBreakdown.optionsJson)");
+    expect(service).toContain("legacyOptions = detailRecord(savedOptionRecord(priceBreakdown.optionsJson))");
   });
 
   it("uses a compact paired room and opening identifier row", () => {

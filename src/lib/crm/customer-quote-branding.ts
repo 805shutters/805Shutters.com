@@ -1,3 +1,4 @@
+import { formatCustomerDiscountPercent, isCustomerHiddenDetailLabel } from "@/lib/quote/customer-option-visibility";
 import { isInternalQuoteDetail } from "./customer-quote-detail-policy";
 
 /** Presentation only: never rewrite catalog, supplier, pricing, or order records. */
@@ -97,12 +98,18 @@ export function customerQuoteOptions(options: string[]): string[] {
   return options.flatMap((option) => {
     const separator = option.indexOf(":");
     let label = separator < 0 ? "" : option.slice(0, separator);
+    const rawValue = separator < 0 ? "" : option.slice(separator + 1).trim();
+    const discount = formatCustomerDiscountPercent(rawValue);
+    const discountLabel = label.trim().toLowerCase().replace(/[_-]/g, " ");
+    if (discount && (discountLabel === "discount percent" || discountLabel === "discount")) {
+      return [`Discount: ${discount}`];
+    }
+    if (isCustomerHiddenDetailLabel(label)) return [];
     if (isManufacturerDetail(label) || isInternalPricingDetail(label || option) || isInternalQuoteDetail(label)) return [];
     if (separator < 0) {
       const cleaned = customerQuoteText(option);
       return cleaned ? [cleaned] : [];
     }
-    const rawValue = option.slice(separator + 1).trim();
     const detailKey = label.trim().toLowerCase().replace(/[_-]/g, " ");
     // Service charges stay in saved price snapshots, never in product labels.
     // Preserve actual installation choices such as wall/ceiling mounting.

@@ -1,5 +1,6 @@
 import type { SelectionContext, SelectionValue } from "@/lib/quote-v2/core";
 import { catalog } from "@/lib/quote/catalog";
+import { isCustomerHiddenOptionKey } from "@/lib/quote/customer-option-visibility";
 import { customerShutterDetails } from "./customer-shutter-details";
 
 export const QUOTE_V2_CUSTOMER_CONFIGURATION_DETAIL =
@@ -588,16 +589,21 @@ function displayValue(key: string, value: SelectionValue): string {
   return value.map((entry) => String(entry)).join(", ");
 }
 
-export function v2CustomerConfigurationOptions(value: unknown): string[] {
+export function v2CustomerConfigurationOptions(
+  value: unknown,
+  presentation: { audience?: "customer" | "internal" } = {},
+): string[] {
   let configuration: V2CustomerConfiguration;
   try {
     configuration = parseV2CustomerConfiguration(value);
   } catch {
     return [];
   }
+  const customerView = presentation.audience === "customer";
   return [
     `Manufacturer: ${title(configuration.manufacturerId)}`,
     ...V2_CUSTOMER_CONFIGURATION_FIELDS.flatMap(([key, fallbackLabel]) => {
+      if (customerView && isCustomerHiddenOptionKey(key)) return [];
       if (configuration.selections.perfectsheer_light_guard != null && ["light_guard", "basic_light_guard", "premium_wood_light_guard"].includes(key)) return [];
       const selected = configuration.selections[key];
       if (selected === undefined) return [];

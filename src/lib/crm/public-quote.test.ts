@@ -145,7 +145,7 @@ describe("describeDesign (customer-readable, no internal data leaked)", () => {
     const original = structuredClone(source);
     const projected = describeDesign(source);
     expect(projected.options).toEqual([
-      "Fabric: Callie - Natural Tan", "Hem Bar: Fabric Covered", "Reverse Roll: Yes",
+      "Fabric: Callie - Natural Tan", "Reverse Roll: Yes",
     ]);
     expect(JSON.stringify(projected)).not.toMatch(/111\.3|Dealer Cost|Source Price|Uplift/);
     expect(source).toEqual(original);
@@ -239,7 +239,7 @@ describe("describeDesign (customer-readable, no internal data leaked)", () => {
       wholesale_unit_price: 123.45,
     }));
     expect(d.options).toContain("Mount: Inside mount");
-    expect(d.options).toContain("Control side: Left");
+    expect(d.options.join(" ")).not.toMatch(/control side/i);
     expect(d.options.some((o) => /hard-surface/i.test(o))).toBe(false);
     expect(d.options.some((o) => /Smart Motorization: Motor/i.test(o))).toBe(true);
     expect(JSON.stringify(d)).not.toContain("Norman");

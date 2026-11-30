@@ -1,3 +1,4 @@
+import { savedOptionRecord } from "@/lib/quote/saved-option";
 import registryJson from "./manufacturer-order-form-registry.json";
 import { sundanceAliases, sundanceCatalogProductRoutes } from "./sundance-order-form-routes";
 
@@ -247,7 +248,7 @@ function combined(values: OrderFormSourceValues): Record<string, unknown> {
   return {
     ...values,
     ...(values.details || {}),
-    ...(values.options_json || {}),
+    ...savedOptionRecord(values.options_json),
   };
 }
 

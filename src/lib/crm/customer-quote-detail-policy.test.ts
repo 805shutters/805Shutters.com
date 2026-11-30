@@ -175,6 +175,6 @@ it("hides automatic charges and catalog defaults, retaining notes and purchased 
   const source = ["Shade Type: Single Shade", "Tube Class: All Tubes", "Roller Application: Single Shade",
     "Installation: $25.00 (1 × $25)", "Shipping: $14.00 (1 × $14)",
     "Notes: Match adjacent shade", "Hem Bar: Fabric Covered", "Custom Option: Selected trim"];
-  expect(customerQuoteOptions(source)).toEqual(source.slice(5));
-  expect(quoteProductDetails("", source).map(d => `${d.label}: ${d.value}`)).toEqual(source.slice(5));
+  expect(customerQuoteOptions(source)).toEqual(["Notes: Match adjacent shade", "Custom Option: Selected trim"]);
+  expect(quoteProductDetails("", source).map(d => `${d.label}: ${d.value}`)).toEqual(["Notes: Match adjacent shade", "Custom Option: Selected trim"]);
 });

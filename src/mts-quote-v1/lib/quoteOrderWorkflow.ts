@@ -1,3 +1,4 @@
+import { readSavedOption } from "@/lib/quote/saved-option";
 import type { WorkflowRun, WorkflowRunStatus } from "@mts-v1/hooks/useWorkflowRuns";
 import type { QuoteLineItemWithDesigns, SalesQuote, SalesQuoteWithItems } from "@mts-v1/types/quote";
 import { hasValidDimensions } from "@mts-v1/types/quote";
@@ -231,7 +232,7 @@ function collectRollerShadeLineMissingFields(
   if (!design.lift_system) missingFields.push(`${room}: lift system`);
   if (!design.valance) missingFields.push(`${room}: valance`);
   if (!design.fabric) missingFields.push(`${room}: fabric`);
-  if (!(design.options_json as Record<string, unknown> | undefined)?.hem_bar) {
+  if (!readSavedOption(design.options_json, "hem_bar")) {
     missingFields.push(`${room}: hem bar`);
   }
 

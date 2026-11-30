@@ -19,6 +19,7 @@ import { markMeasureNotNeededForJob, requestMeasureNeededForJob } from "@/lib/cr
 import { quoteProductDetails } from "@/lib/crm/customer-quote-details";
 import { shutterFrameProfile } from "@/lib/quote/shutter-frame-profiles";
 import { customerQuoteOptions, customerQuoteProductName, customerQuoteStyleName, customerQuoteText } from "@/lib/crm/customer-quote-branding";
+import { customerVisibleNoteText } from "@/lib/quote/customer-option-visibility";
 import { ensureTechnicalMeasureForm } from "@/lib/crm/technical-measures";
 import {
   getMeasureNeededMeta,
@@ -642,10 +643,11 @@ export function describeDesign(design: CrmQuoteDesign): { productName: string; s
   if (!styleName && design.fabric) styleName = design.fabric;
   if (drapery) styleName = typeof draperySelections.fabric === "string" ? draperySelections.fabric : drapery.title;
   const legacyOptions = legacy?.details
-    ?.filter((detail) => customerSelectedLegacyValue(detail.value))
+    ?.filter((detail) => customerSelectedLegacyValue(detail.value) && detail.label.trim().toLowerCase() !== "notes")
     .map((detail) => customerReadableLegacyDetail(detail.label, detail.value)) ?? [];
   const v2ConfigurationOptions = v2CustomerConfigurationOptions(
     details[QUOTE_V2_CUSTOMER_CONFIGURATION_DETAIL],
+    { audience: "customer" },
   );
   const surchargeOptions = (design.surcharges ?? [])
     .map((s) => product?.surcharges.find((x) => x.id === s.id)?.name)
@@ -675,6 +677,9 @@ export function describeDesign(design: CrmQuoteDesign): { productName: string; s
         ...surchargeOptions,
         ...motorizationOptions,
       ];
+  const savedOptions = record(record(design.price_breakdown).optionsJson);
+  const customerNote = customerVisibleNoteText(savedOptions.customer_note, savedOptions.customer_notes);
+  if (customerNote) options.push(`Notes: ${customerNote}`);
   // Resolve before brand removal: shared frame names can have a different AquaShield section.
   const frameIdentity = options.some(option => /^(supplier|manufacturer):/i.test(option)) ? options : [...options, `Manufacturer: ${product?.manufacturer ?? ''}`];
   const frameProfileId = shutterFrameProfile(productName, frameIdentity, styleName)?.id ?? null;

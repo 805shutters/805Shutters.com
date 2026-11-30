@@ -103,6 +103,19 @@ describe("getRollerShadeOrderReadiness", () => {
     expect(readiness.missingFields).toContain("Dining Room: hem bar");
   });
 
+  it("accepts a hem bar that was moved into internal_spec_v1, and keeps an explicit top-level value", () => {
+    const moved = getRollerShadeOrderReadiness(quote(rollerLine(rollerDesign({
+      options_json: { internal_spec_v1: { hem_bar: "Fabric-Wrapped" } },
+    }))));
+    expect(moved.missingFields).not.toContain("Dining Room: hem bar");
+    expect(moved.ready).toBe(true);
+
+    const topWins = getRollerShadeOrderReadiness(quote(rollerLine(rollerDesign({
+      options_json: { hem_bar: "", internal_spec_v1: { hem_bar: "Fabric-Wrapped" } },
+    }))));
+    expect(topWins.missingFields).toContain("Dining Room: hem bar");
+  });
+
   it("requires motor type for motorized rollers without requiring a hidden remote", () => {
     const readiness = getRollerShadeOrderReadiness(
       quote(

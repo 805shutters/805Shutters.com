@@ -1,3 +1,4 @@
+import { savedOptionRecord } from "@/lib/quote/saved-option";
 import { enrichMeasureOrders } from "./technical-measure-orders-server";
 import { collectCrmPages } from "./pagination";
 import { createHash } from "node:crypto";
@@ -405,7 +406,7 @@ function lineSnapshot(line: { room: string | null; width_in: number | null; heig
       if (key && !Object.prototype.hasOwnProperty.call(details, key)) details[key] = text(row.value);
     }
   }
-  const legacyOptions = detailRecord(priceBreakdown.optionsJson);
+  const legacyOptions = detailRecord(savedOptionRecord(priceBreakdown.optionsJson));
   for (const [key, value] of Object.entries(legacyOptions)) {
     if (!Object.prototype.hasOwnProperty.call(details, key)) details[key] = value;
   }

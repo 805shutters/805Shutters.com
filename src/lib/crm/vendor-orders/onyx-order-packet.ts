@@ -1,3 +1,4 @@
+import { savedOptionRecord } from "@/lib/quote/saved-option";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectedDesign } from "@/lib/crm/quote-builder";
@@ -281,7 +282,7 @@ function detailRecord(design: CrmQuoteDesign): Record<string, CrmQuoteDetailValu
       }
     }
   }
-  for (const [key, value] of Object.entries(object(priceBreakdown.optionsJson))) {
+  for (const [key, value] of Object.entries(savedOptionRecord(priceBreakdown.optionsJson))) {
     if (
       !Object.prototype.hasOwnProperty.call(details, key)
       && (value === null || ["string", "number", "boolean"].includes(typeof value))

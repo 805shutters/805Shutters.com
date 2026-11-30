@@ -14,11 +14,11 @@ describe("customer quote branding boundary", () => {
     "Quote B Source Price: 248", "Quote B Uplift Percent: 10",
     "Dealer Cost 111.3", "Commission: 10", "COGS: 111.3",
   ])("excludes internal pricing from serialized options and rendered details: %s", (detail) => {
-    const options = ["Hem Bar: Fabric Covered", detail, "Reverse Roll: Yes"];
+    const options = ["Mount Type: Inside Mount", detail, "Reverse Roll: Yes", "Hem Bar: Fabric Covered"];
     const original = [...options];
-    expect(customerQuoteOptions(options)).toEqual(["Hem Bar: Fabric Covered", "Reverse Roll: Yes"]);
+    expect(customerQuoteOptions(options)).toEqual(["Mount Type: Inside Mount", "Reverse Roll: Yes"]);
     expect(quoteProductDetails("", options)).toEqual([
-      { label: "Hem Bar", value: "Fabric Covered" }, { label: "Reverse Roll", value: "Yes" },
+      { label: "Mount Type", value: "Inside Mount" }, { label: "Reverse Roll", value: "Yes" },
     ]);
     expect(options).toEqual(original);
   });

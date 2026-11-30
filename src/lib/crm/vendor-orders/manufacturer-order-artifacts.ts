@@ -1,3 +1,4 @@
+import { savedOptionRecord } from "@/lib/quote/saved-option";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectedDesign } from "@/lib/crm/quote-money";
 import type {
@@ -33,7 +34,7 @@ function object(value: unknown): Record<string, unknown> {
 function detailRecord(design: CrmQuoteDesign): Record<string, CrmQuoteDetailValue> {
   const details = { ...object(design.details) } as Record<string, CrmQuoteDetailValue>;
   const priceBreakdown = object(design.price_breakdown);
-  for (const [key, value] of Object.entries(object(priceBreakdown.optionsJson))) {
+  for (const [key, value] of Object.entries(savedOptionRecord(priceBreakdown.optionsJson))) {
     if (
       !Object.prototype.hasOwnProperty.call(details, key)
       && (value === null || ["string", "number", "boolean"].includes(typeof value))

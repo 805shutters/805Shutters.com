@@ -105,7 +105,8 @@ describe("signed customer contract email", () => {
     expect(document.signed).toBe(true);
     expect(document.total).toBe(2440);
     expect(document.customerName).toBe("José Customer");
-    expect(document.lines[0].options).toEqual(snapshot.lines[0].options);
+    expect(snapshot.lines[0].options).toContain("Control side: Left");
+    expect(document.lines[0].options).toEqual(["Mount: Inside mount"]);
     expect(document.lines[0].designOptions).toEqual([]);
     expect(document.payment.available).toBe(false);
     expect(document.versions).toEqual([]);
