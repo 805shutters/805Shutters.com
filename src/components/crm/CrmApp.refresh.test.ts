@@ -10,10 +10,13 @@ const harness = vi.hoisted(() => ({
   authChanged: (_event: string, _session: Session | null) => {},
   view: null as Record<string, unknown> | null,
   navigation: null as Record<string, unknown> | null,
+  pendingAuth: false,
 }));
 vi.mock("@/lib/supabase-browser", () => {
   const client = { auth: {
-    getSession: async () => ({ data: { session: harness.session } }),
+    getSession: async () => harness.pendingAuth
+      ? new Promise<never>(() => {})
+      : ({ data: { session: harness.session } }),
     onAuthStateChange: (callback: typeof harness.authChanged) => {
       harness.authChanged = callback;
       return { data: { listener: undefined, subscription: { unsubscribe() {} } } };
@@ -63,6 +66,7 @@ beforeEach(() => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   harness.session = { access_token: "test-token", user: { id: "test-user" } } as Session;
   harness.view = null; harness.navigation = null;
+  harness.pendingAuth = false;
   reads.length = 0;
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     if (url.includes("/session/")) return Promise.resolve(Response.json({ email: "805@805shutters.com" }));
@@ -80,6 +84,17 @@ afterEach(async () => {
 });
 
 describe("CRM background refresh coordination", () => {
+  it("offers recovery when authentication never settles without sending data requests", async () => {
+    harness.pendingAuth = true;
+    window.history.replaceState({}, "", "/crm/");
+    await act(async () => root.render(React.createElement(CrmApp)));
+    expect(host.textContent).toContain("Loading workspace");
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("taking too long");
+    expect([...host.querySelectorAll("button")].some(button => button.textContent === "Retry")).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("retains startup protection when auth reports the initial session again", async () => {
     window.history.replaceState({}, "", "/crm/");
     await act(async () => root.render(React.createElement(CrmApp)));
