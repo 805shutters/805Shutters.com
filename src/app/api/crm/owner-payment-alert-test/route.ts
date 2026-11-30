@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { OWNER_PAYMENT_ALERT_TEST_CONFIRM, OWNER_PAYMENT_ALERT_TO, sendOwnerPaymentAlertSmoke } from "@/lib/crm/owner-payment-alert";
+import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
@@ -11,6 +12,8 @@ export const maxDuration = 30;
  * Call once after the migration is applied. The same idempotency key does not send again.
  */
 export async function POST(request: NextRequest) {
+  const quoterDenied = quoterServiceGuard(request);
+  if (quoterDenied) return quoterDenied;
   if (!process.env.CRON_SECRET || request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
