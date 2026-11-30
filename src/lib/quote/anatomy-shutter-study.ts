@@ -9,6 +9,7 @@ export function anatomyShutterStudy(product: string, options: readonly string[])
   const values=(...keys:string[])=>fields.filter(([k])=>keys.includes(k)).map(([,v])=>v);
   const single=(...keys:string[])=>{const entries=[...new Set(values(...keys).map(v=>v.toLowerCase()))];return entries.length===1?entries[0]:'';};
   if(values('specialty shape').some(v=>! /^(none|rectangle|rectangular)$/i.test(v)))return null;
+  if(values('shape','shutter type','application').some(v=>/\bsunburst\b/i.test(v)))return null;
   if(values('shutter type','application','track type','track system','panel config','panel configuration').some(v=>/arch|rake|french|bypass|by pass|bifold|bi fold|cafe|double hung|track/i.test(v)&&!/^none$/i.test(v)))return null;
   const layout=single('panel config','panel configuration').replace(/\s/g,'').toUpperCase();
   if(!/^[LR]+(?:T[LR]+)*$/.test(layout)||(layout.match(/[LR]/g)||[]).length>16)return null;

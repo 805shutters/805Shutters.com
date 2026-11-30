@@ -39,7 +39,8 @@ export function contractIllustration(productType: string, options: readonly stri
   const special = values("application", "shade type", "shutter type", "honeycomb application", "roller application", "specialty shape").join(" ");
   // A specialty selection must never fall through to an ordinary rectangle,
   // even when its exact drawing identity is missing or contradictory.
-  if (product === "shutters" && /\barch\b|\barches\b|\braked?\b|\btrapezoid\b|\bcircle\b|\boval\b|\bsunburst\b/.test(special)) return null;
+  if (product === "shutters" && (/\barch\b|\barches\b|\braked?\b|\btrapezoid\b|\bcircle\b|\boval\b|\bsunburst\b/.test(special)
+    || values("shape").some(value => /\bsunburst\b/.test(value)))) return null;
   const tdbuPattern = /\btdbu\b|top down[ /]*bottom up/;
   const tdbu = product === "honeycomb" && tdbuPattern.test(special + " " + savedOperations.join(" "));
   const operationValues = savedOperations.map((value) => {

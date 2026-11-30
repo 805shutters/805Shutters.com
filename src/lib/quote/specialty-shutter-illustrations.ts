@@ -21,6 +21,8 @@ const normalize = (value: string) => value.toLowerCase().replace(/w\s*\//g, 'wit
 const aliases: Record<string, SpecialtySketchCode> = {
   // Exact saved Onyx application: horizontal louvers in an arched panel.
   'arch shutters':'YS05',
+  // Onyx's standalone Sunburst uses the half-round fan as an artwork reference.
+  'sunburst':'YS01',
   'louvered arch shutter':'YS05', 'left angle top':'YS21', 'right angle top':'YS23', 'left angle top left rake':'YS21', 'right angle top right rake':'YS23',
   'upside down left angle top upside down left rake':'YS25', 'upside down right angle top upside down right rake':'YS26',
   'circle withhorizontal louvers':'YS13', 'oval withhorizontal louvers':'YS16',
@@ -44,7 +46,7 @@ export function specialtyShutterSketch(productType: string, options: readonly st
   const single = (...keys: string[]) => { const entries = [...new Set(values(...keys).map(normalize))]; return entries.length === 1 ? entries[0] : ''; };
   // Imported Onyx orders store their shape in shutter_type, without a separate
   // specialty_shape. Include only recognized identities; generic Arch stays unknown.
-  const shapeValues = [...values('specialty shape'), ...values('shutter type').filter(value => identity(value))];
+  const shapeValues = [...values('specialty shape'), ...values('shape', 'shutter type').filter(value => identity(value))];
   const codes = new Set(shapeValues.map(identity));
   const doorValues = values('french door cutout', 'french door cutout type');
   // An unspecified cutout uses an official cutout profile as a labeled reference.
@@ -85,6 +87,9 @@ export function specialtyShutterSketch(productType: string, options: readonly st
   } else if (topValue && topValue !== 'rectangular') return null;
   if (door && ['YS38','YS39'].includes(code) && top !== 'rectangle') return null;
   const missing: string[] = [];
+  if (code === 'YS01' && shapeValues.every(value => normalize(value) === 'sunburst')) {
+    missing.push('Half-round fan louver reference');
+  }
   if (!pureSunburst(code)) {
     if (!tiltEntries.size) missing.push('Tilt not recorded');
     if (!layout) missing.push('Panel layout not recorded');

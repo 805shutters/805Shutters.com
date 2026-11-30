@@ -53,6 +53,27 @@ describe('805 specialty shutter contract sketches',()=>{
    expect(contractIllustration('Shutters',savedOptions)).toBeNull();
   }
  });
+ it('draws the imported Sunburst as a half-round fan in both contract layouts',()=>{
+  const options=['Shape: Sunburst','Shutter Type: Sunburst','Tilt Type: H2 - Hidden Tiltrod Notch On Louver','Tilt: Hidden2','Split Tilt: Yes','Frame Type: Z Crown FS'];
+  const publicOptions=customerQuoteOptions(v2CustomerConfigurationOptions({
+   manufacturerId:'onyx',selections:{shutter_type:'Sunburst',tilt_type:'H2 - Hidden Tiltrod Notch On Louver',split_tilt:'Yes'},
+  }));
+  for(const savedOptions of [options,publicOptions,['Shape: Sunburst']]){
+   expect(specialtyShutterSketch('Shutters',savedOptions)).toMatchObject({code:'YS01',referenceNote:'Half-round fan louver reference'});
+   for(const size of ['compact','anatomy'] as const){
+    const html=renderToStaticMarkup(createElement(ContractProductIllustration,{productType:'Shutters',size,options:savedOptions}));
+    expect(html).toContain('data-specialty-sketch="YS01"');
+    expect(html).toContain('data-radial-sunburst="true"');
+    expect(html).toContain('Half-round fan louver reference');
+    expect(html).not.toContain('data-front-tilt-rod');
+    expect(html).not.toContain('data-family-reference');
+   }
+  }
+  const conflict=[...options,'Specialty Shape: Eyebrow Sunburst','Panel Config: LR','Divider Rail: No'];
+  const html=renderToStaticMarkup(createElement(ContractProductIllustration,{productType:'Shutters',size:'anatomy',options:conflict}));
+  expect(html).toContain('data-family-reference="true"');
+  expect(html).not.toContain('data-specialty-sketch=');
+ });
  it('labels the official category reference without selecting an ambiguous arch',()=>{
   for(const shape of [['Shutter Type: Arch'],['Shutter Type: Arch Shutters','Specialty Shape: YS13']]){
    const options=[...shape,'Panel Config: LR','Tilt Type: Standard Tilt'];
