@@ -14,7 +14,10 @@ vi.mock("@/lib/finance/stripe", async () => ({
   verifyStripeAccount: vi.fn(),
 }));
 vi.mock("./square-collection-retirement", () => ({ retireLegacySquareRequests: vi.fn() }));
+vi.mock("./stripe-payment-alerts", () => ({ deliverStripePaymentAlerts: vi.fn() }));
+vi.mock("./in-house-plan-processor", () => ({ flagPlanRefund: vi.fn(), refreshPlansAfterLedgerWrite: vi.fn() }));
 import { retireLegacySquareRequests } from "./square-collection-retirement";
+import { deliverStripePaymentAlerts } from "./stripe-payment-alerts";
 const input = {
   amountCents: 50000,
   title: "Deposit",
@@ -201,6 +204,26 @@ it("holds a successful live payment when ledger allocation fails instead of open
   ).mock.calls;
   expect(updates.some(([value]) => value.status === "review")).toBe(true);
   expect(updates.some(([value]) => value.status === "paid")).toBe(false);
+  expect(deliverStripePaymentAlerts).not.toHaveBeenCalled();
+});
+it("texts the owner only when this live payment is newly recorded", async () => {
+  const live = { ...row, livemode: true, session_id: "cs_live", fingerprint: "f" };
+  vi.mocked(verifyStripeAccount).mockResolvedValue({ account: "acct_fixture", livemode: true, key: "fixture", environment: "live" });
+  vi.mocked(stripeRequest)
+    .mockResolvedValueOnce({ id: "cs_live", livemode: true, metadata: { crm_request_id: row.id }, amount_total: 50000, currency: "usd", payment_intent: "pi_live", status: "complete" })
+    .mockResolvedValueOnce({ id: "pi_live", livemode: true, metadata: { crm_request_id: row.id }, amount: 50000, amount_received: 50000, currency: "usd", status: "succeeded", created: 1700000000, latest_charge: { amount_refunded: 0, disputed: false } });
+  const db = database(live);
+  vi.mocked(db.rpc).mockResolvedValue({ data: { status: "recorded" }, error: null } as never);
+  await synchronizeStripeRequest(db, live as RequestRow);
+  expect(deliverStripePaymentAlerts).toHaveBeenCalledTimes(1);
+  expect(deliverStripePaymentAlerts).toHaveBeenCalledWith(db, undefined, { paymentIntentId: "pi_live" });
+  vi.mocked(deliverStripePaymentAlerts).mockClear();
+  vi.mocked(stripeRequest)
+    .mockResolvedValueOnce({ id: "cs_live", livemode: true, metadata: { crm_request_id: row.id }, amount_total: 50000, currency: "usd", payment_intent: "pi_live", status: "complete" })
+    .mockResolvedValueOnce({ id: "pi_live", livemode: true, metadata: { crm_request_id: row.id }, amount: 50000, amount_received: 50000, currency: "usd", status: "succeeded", created: 1700000000, latest_charge: { amount_refunded: 0, disputed: false } });
+  vi.mocked(db.rpc).mockResolvedValue({ data: { status: "duplicate" }, error: null } as never);
+  await synchronizeStripeRequest(db, { ...live, payment_intent_id: "pi_live", status: "paid" } as RequestRow);
+  expect(deliverStripePaymentAlerts).not.toHaveBeenCalled();
 });
 it("expires an open checkout when another receipt reduced the shared balance", async () => {
   const open = { ...row, session_id: "cs_test", fingerprint: "f" };

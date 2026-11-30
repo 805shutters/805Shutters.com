@@ -10,6 +10,7 @@ import {
   synchronizePlan,
 } from "@/lib/crm/in-house-plans";
 import { insertReceivedPayment } from "@/lib/crm/received-payment";
+import { notifyHandEnteredOwnerPayment } from "@/lib/crm/owner-payment-alert";
 import { dateOnly, planDate, unpaidCents } from "@/lib/crm/in-house-plan-model";
 import {
   providers,
@@ -90,6 +91,13 @@ export async function POST(
         },
         b.requestId,
       );
+      if (!receipt.reused) {
+        await notifyHandEnteredOwnerPayment(supabase, {
+          id: b.requestId,
+          payment_type: b.method,
+          external_source: null,
+        });
+      }
       plan = await synchronizePlan(supabase, plan, token);
       let warning: string | null = null;
       try {

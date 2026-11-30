@@ -151,6 +151,14 @@ export async function synchronizeStripeRequest(
       });
       if (result.error)
         throw new Error("Payment verified; CRM allocation needs review.");
+      if (result.data?.status === "recorded") {
+        try {
+          const alerts = await import("./stripe-payment-alerts");
+          await alerts.deliverStripePaymentAlerts(db, undefined, { paymentIntentId: intentId });
+        } catch {
+          console.error("Stripe owner payment text needs review.");
+        }
+      }
       r.status = result.data?.status === "review" ? "review" : "paid";
       await update(db, r.id, {
         status: r.status,

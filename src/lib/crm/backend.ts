@@ -13,6 +13,7 @@ import { buildJobTrackingView } from "./job-tracking-view";
 import type { InstallerOutcomeEvidence, ProgressSourceHealth } from "./job-progress";
 import { loadCompleteCrmTable } from "@/lib/crm/pagination";
 import { insertReceivedPayment } from "@/lib/crm/received-payment";
+import { notifyHandEnteredOwnerPayment } from "@/lib/crm/owner-payment-alert";
 import { refreshPlansAfterLedgerWrite } from "@/lib/crm/in-house-plan-processor";
 import { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -3575,6 +3576,12 @@ export async function updateCrmQuote(
       meta: { createdBy: actor.email }
     }, payload.payment_request_id, "Quote was updated, but payment failed to save.",
     hasPayloadKey(payload, "payment_expected_balance") ? { total: toMoney(quote.quote_total), expectedBalance: payload.payment_expected_balance } : undefined);
+    await notifyHandEnteredOwnerPayment(supabase, {
+      id: typeof payload.payment_request_id === "string" ? payload.payment_request_id : null,
+      payment_type: paymentType,
+      external_source: null,
+      meta: { createdBy: actor.email },
+    });
   }
 
   const paymentTargetAdjustments = hasPaymentTargetAdjustment
@@ -4129,6 +4136,12 @@ export async function updateCrmBookkeepingEntry(
       meta: { createdBy: actor.email }
     }, payload.payment_request_id, "Bookkeeping row was updated, but payment failed to save.",
     hasPayloadKey(payload, "payment_expected_balance") ? { total: toMoney(entry.total_amount), expectedBalance: payload.payment_expected_balance } : undefined);
+    await notifyHandEnteredOwnerPayment(supabase, {
+      id: typeof payload.payment_request_id === "string" ? payload.payment_request_id : null,
+      payment_type: paymentType,
+      external_source: null,
+      meta: { createdBy: actor.email },
+    });
   }
 
   const paymentTargetAdjustments = hasPaymentTargetAdjustment

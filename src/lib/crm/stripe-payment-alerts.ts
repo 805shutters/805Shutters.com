@@ -1,55 +1,54 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isTwilioConfigured, sendSms } from "@/lib/notify/twilio";
-import { toE164 } from "@/lib/notify/phone";
-import { OWNER_ALERT_FROM_PHONE } from "@/lib/notify/owner-alert-routing";
+import { sendSms } from "@/lib/notify/twilio";
 import { stripeConfig } from "@/lib/finance/stripe";
+import {
+  balanceCentsFromRecord,
+  buildOwnerPaymentAlertText,
+  centsFromDollars,
+  ownerPaymentAlertGate,
+} from "@/lib/crm/owner-payment-alert";
 export const STRIPE_OWNER_ALERT_CALLBACK =
   "https://www.805shutters.com/api/webhooks/twilio/stripe-payment-alert/";
-const clean = (value: unknown, max = 180) =>
-  typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").trim().slice(0, max) : "";
 
 export function buildStripePaymentAlert(input: {
   amountCents: number; purpose: string; name: string; phone?: string | null;
-  address?: string | null; quoteNumber?: string | null;
+  address?: string | null; quoteNumber?: string | null; balanceCents?: number | null;
 }) {
-  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(input.amountCents / 100);
-  const purpose = ({ deposit: "Deposit", balance: "Balance", installment: "Installment" } as Record<string, string>)[input.purpose] || "Payment";
-  return ["805 Shutters: Stripe payment received", `${purpose}: ${amount}`,
-    `Customer: ${clean(input.name, 100) || "Not recorded"}`,
-    `Address: ${clean(input.address) || "Not recorded"}`,
-    `Phone: ${clean(input.phone, 40) || "Not recorded"}`,
-    ...(input.quoteNumber ? [`Quote: ${clean(input.quoteNumber, 40)}`] : []),
-    "Recorded in CRM."].join("\n");
+  return buildOwnerPaymentAlertText({
+    method: "Stripe",
+    amountCents: input.amountCents,
+    customer: input.name,
+    reference: input.quoteNumber || "",
+    balanceCents: input.balanceCents ?? null,
+  });
 }
 
 export async function deliverStripePaymentAlerts(
   db: SupabaseClient,
   sender: typeof sendSms = sendSms,
+  options?: { paymentIntentId?: string },
 ) {
-  if (
-    process.env.STRIPE_OWNER_ALERTS_ENABLED !== "true" ||
-    !isTwilioConfigured()
-  )
-    return { status: "disabled", attempted: 0 };
-  const recipient = toE164(process.env.STRIPE_PAYMENT_ALERT_TO);
-  if (!recipient || recipient === OWNER_ALERT_FROM_PHONE)
-    return { status: "invalid_recipient", attempted: 0 };
+  const gate = ownerPaymentAlertGate();
+  if (!gate.ok) return { status: gate.status === "unconfigured" ? "disabled" : gate.status, attempted: 0 };
   const config = stripeConfig();
   if (!config.livemode) return { status: "test_mode", attempted: 0 };
+  // A missing id must not scan the queue. Older queued rows stay for Mike to review.
+  if (!options?.paymentIntentId) return { status: "event_driven", attempted: 0 };
   const pending = await db
     .from("crm_stripe_alerts")
     .select("*")
     .eq("account_id", config.account)
     .eq("livemode", true)
     .eq("status", "queued")
+    .eq("payment_intent_id", options.paymentIntentId)
     .order("created_at")
-    .limit(3);
+    .limit(1);
   if (pending.error) throw new Error("Stripe alert queue unavailable.");
   let attempted = 0;
   for (const alert of pending.data || []) {
     const request = await db
       .from("crm_stripe_requests")
-      .select("job_id,quote_id,amount_cents,status,purpose,payment_intent_id")
+      .select("job_id,quote_id,bookkeeping_entry_id,amount_cents,status,purpose,payment_intent_id")
       .eq("account_id", config.account)
       .eq("livemode", true)
       .eq("id", alert.request_id)
@@ -63,16 +62,21 @@ export async function deliverStripePaymentAlerts(
       .single();
     if (job.error) throw new Error("Stripe alert customer unavailable.");
     const quote = request.data.quote_id
-      ? await db.from("crm_quotes").select("quote_number,customer_name,customer_phone,customer_address")
+      ? await db.from("crm_quotes").select("quote_number,customer_name,balance_due,meta")
         .eq("id", request.data.quote_id).eq("job_id", request.data.job_id).single()
       : { data: null, error: null };
     if (quote.error) throw new Error("Stripe alert quote unavailable.");
+    const entry = !quote.data && request.data.bookkeeping_entry_id
+      ? await db.from("crm_quote_bookkeeping_entries").select("customer_name,meta").eq("id", request.data.bookkeeping_entry_id).maybeSingle()
+      : { data: null, error: null };
+    if (entry.error) throw new Error("Stripe alert ledger unavailable.");
+    const amountCents = centsFromDollars(Number(request.data.amount_cents) / 100);
+    if (amountCents == null) throw new Error("Stripe alert amount unavailable.");
     const body = buildStripePaymentAlert({
-      amountCents: Number(request.data.amount_cents), purpose: request.data.purpose,
-      name: quote.data?.customer_name || job.data.customer_name,
-      phone: quote.data?.customer_phone || job.data.phone,
-      address: quote.data?.customer_address || job.data.address,
+      amountCents, purpose: request.data.purpose,
+      name: quote.data?.customer_name || entry.data?.customer_name || job.data.customer_name,
       quoteNumber: quote.data?.quote_number,
+      balanceCents: balanceCentsFromRecord(quote.data) ?? balanceCentsFromRecord(entry.data),
     });
     const claim = await db
       .from("crm_stripe_alerts")
@@ -89,7 +93,7 @@ export async function deliverStripePaymentAlerts(
     attempted++;
     // A thrown/ambiguous send stays held. Never automatically resubmit it.
     const result = await sender({
-      to: recipient,
+      to: gate.to,
       ownerAlert: true,
       body,
       statusCallback: `${STRIPE_OWNER_ALERT_CALLBACK}?alert=${encodeURIComponent(alert.id)}`,
