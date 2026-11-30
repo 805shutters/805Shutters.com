@@ -1,4 +1,4 @@
-const nonPublicPathPrefixes = ["/crm", "/api", "/_next", "/_vercel"];
+const nonPublicPathPrefixes = ["/crm", "/api", "/_next", "/_vercel", "/quote/sales-contract-copy"];
 
 const nonPublicExactPaths = new Set([
   "/apple-icon.png",

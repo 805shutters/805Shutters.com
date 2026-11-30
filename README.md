@@ -104,6 +104,34 @@ Do not put the token in the repo, in a migration, or in a client bundle. Set
 deployment, or in the Grok vault. This repository does not create a live secret.
 Leave the value blank in `.env.example`.
 
+## Sales quote contract PDF
+
+Internal bots can fetch the customer contract for a sales quote, including a
+draft, without a CRM sign-in.
+
+```
+GET /api/crm/sales-quotes/{id}/pdf/
+x-805-bot-token: <CRM_BOT_PDF_TOKEN>
+```
+
+Use the trailing slash. This site redirects an unsashed path, and a redirect
+can drop the header. `{id}` is the sales quote UUID. Any other method returns
+405. A non-UUID id returns 400. An unknown id returns 404. A missing or wrong
+token returns 401 with an empty body. If `CRM_BOT_PDF_TOKEN` is unset or blank,
+the route returns 503 and does not render.
+
+The response is `application/pdf` from the same customer contract document as
+the quote contract preview (`CustomerContractDocument`), printed with the
+existing Puppeteer and `@sparticuz/chromium` path. Internal option keys,
+`design.notes`, and other staff fields stay off the page through the customer
+contract helpers. The route only selects `sales_quotes`,
+`sales_quote_line_items`, and `sales_quote_designs`. It does not change the
+quote, write an event, or send email or SMS.
+
+Set `CRM_BOT_PDF_TOKEN` in the Vercel project environment. Do not put the value
+in the repo, a query string, or a client bundle. Leave it blank in
+`.env.example`.
+
 ## Deploy to Vercel
 
 The deploy command validates the app, pushes `main`, waits for the GitHub-backed
