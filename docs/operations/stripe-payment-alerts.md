@@ -2,14 +2,32 @@
 
 Each verified live CRM Stripe allocation transactionally creates one `crm_stripe_alerts` row, unique by account and PaymentIntent. Unpaid/test checkouts do not generate a receipt alert.
 
-The `/api/cron/stripe-payment-alerts/` route remains and is authenticated by `CRON_SECRET`. Its two-minute Vercel schedule (`*/2 * * * *`) was removed; 805 Financial delivers payment events on the staff-alert line. Finance reconciliation and webhook ingestion remain unchanged; an already-recorded payment alert does not wait for that work.
+A live Stripe allocation still inserts one `crm_stripe_alerts` row. The text is sent in that same webhook turn, for that PaymentIntent only. The old two-minute cron is not the sender. `GET /api/cron/stripe-payment-alerts/` stays authenticated and does not scan the queue, so rows already sitting at `queued` are not texted. A database wake on a new alert row calls `POST /api/webhooks/owner-payment-alert` when Vault is configured. That wake also does not read older rows.
 
-Production requires `STRIPE_OWNER_ALERTS_ENABLED=true`, `STRIPE_PAYMENT_ALERT_TO` set to the owner-confirmed receiving cell, live Stripe configuration, and the existing Twilio credentials. The shared owner-alert sender is retained. Missing recipient configuration or sender/recipient equality stops delivery with a 503 response. Preview is not enabled.
+Hand-entered cash and check receipts queue `crm_manual_payment_alerts` and use the same owner text. Stripe, Square, Mercury, and imported receipts are skipped, so those payments are not texted twice. Square owner texts stay on the Square webhook: `syncSquareFinance` sends them after a production payment event.
 
-Messages include payment amount/type, exact linked quote customer name/address/phone (job fallback), and quote number when available. Missing contact details are explicitly marked Not recorded. No card details, customer SMS, or attachments are sent.
+Production requires `STRIPE_OWNER_ALERTS_ENABLED=true`, `STRIPE_PAYMENT_ALERT_TO=+18052985555`, live Stripe configuration, and the existing Twilio credentials. Any other recipient is refused. No card details, customer SMS, or attachments are sent.
 
-The worker claims each queued alert atomically before sending. Accepted or delivered rows are never selected again; ambiguous outcomes remain held for review rather than risking duplicate texts. Pre-send lookup failures leave the alert queued for a later scheduled attempt. Provider rejection/unknown/sending states require investigation, not a blind reset. The signed Twilio callback records accepted versus delivered separately.
+Each text names the customer, the quote ref, the amount, the method, and the balance left. A missing name, ref, or balance is the words `Not recorded`.
 
-Verify configuration and the production deployment, then read `crm_stripe_alerts` for body, provider SID, status, provider status and delivered_at. A provider-accepted result does not establish handset delivery. Do not create a real payment to test; use an authorized pending real receipt or isolated test-mode fixtures.
+The sender claims that one alert before calling Twilio. Accepted or delivered rows are never selected again. An ambiguous provider result stays held. The signed Twilio callback records accepted versus delivered separately.
 
-Rollback: disable `STRIPE_OWNER_ALERTS_ENABLED` and redeploy. Preserve queue evidence and payment ledger rows.
+Go live on the 805 project `evuxqsaucmvgyuvjpqlo` only:
+
+1. Merge and deploy this change. Do not reset the five `crm_stripe_alerts` rows that are already `queued`.
+2. Apply `supabase/migrations/20261130145948_owner_payment_alerts.sql`.
+3. Keep `STRIPE_OWNER_ALERTS_ENABLED=true` and `STRIPE_PAYMENT_ALERT_TO=+18052985555`.
+4. For receipts that are not sent by the Stripe webhook or the CRM receipt screen, set Vercel `OWNER_PAYMENT_ALERT_WEBHOOK_SECRET` and the Vault rows `owner_payment_alert_url` (`https://www.805shutters.com/api/webhooks/owner-payment-alert`) and `owner_payment_alert_secret` to that same secret.
+
+One owner smoke text, after that deploy. It does not charge a card, insert a payment, or contact a customer. It sends once to `+18052985555`.
+
+```bash
+curl -sS -X POST "https://www.805shutters.com/api/crm/owner-payment-alert-test" \
+  -H "Authorization: Bearer $CRON_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"confirm":"SEND_ONE_OWNER_TEST","idempotencyKey":"mike-owner-alert-smoke-1"}'
+```
+
+A successful body is `{ "sent": true, "to": "+18052985555", "status": "accepted" }`. The same key returns `already_sent` and does not text again. `disabled` means `STRIPE_OWNER_ALERTS_ENABLED` is not `true`. `invalid_recipient` means `STRIPE_PAYMENT_ALERT_TO` is not `+18052985555`.
+
+Rollback: set `STRIPE_OWNER_ALERTS_ENABLED=false` and redeploy. Preserve queue evidence and payment ledger rows.

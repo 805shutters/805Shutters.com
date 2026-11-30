@@ -51,7 +51,7 @@ function fixture(options: { status?: string; claim?: boolean; quoteError?: boole
       single: vi.fn(async () => table === "crm_stripe_requests"
         ? { data: { job_id: "job-1", quote_id: "quote-1", status: options.status || "paid", amount_cents: 12345, purpose: "deposit", payment_intent_id: "pi_paid" }, error: null }
         : table === "crm_jobs" ? { data: { customer_name: "Job Name", phone: "8055550100", address: "Job address" }, error: null }
-        : { data: { customer_name: "Signed Name", customer_phone: "8055550111", customer_address: "10 Main St", quote_number: "805-TEST" }, error: options.quoteError ? {} : null }),
+        : { data: { customer_name: "Signed Name", customer_phone: "8055550111", customer_address: "10 Main St", quote_number: "805-TEST", balance_due: 876.55 }, error: options.quoteError ? {} : null }),
       then: (resolve: any) => {
         if (update) {
           writes.push(update);
@@ -68,13 +68,20 @@ it("sends a confirmed payment with customer details to the configured owner and 
   vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true");
   sender.mockResolvedValue({ sent: true, sid: "SMfixture", providerStatus: "queued" });
   const { db, writes } = fixture();
-  expect(await deliverStripePaymentAlerts(db, sender)).toEqual({ status: "processed", attempted: 1 });
+  expect(await deliverStripePaymentAlerts(db, sender, { paymentIntentId: "pi_paid" })).toEqual({ status: "processed", attempted: 1 });
   expect(sender).toHaveBeenCalledWith(expect.objectContaining({ to: "+18052985555", ownerAlert: true,
-    body: "805 Shutters: Stripe payment received\nDeposit: $123.45\nCustomer: Signed Name\nAddress: 10 Main St\nPhone: 8055550111\nQuote: 805-TEST\nRecorded in CRM.",
+    body: "805 Shutters: Stripe payment received\nCustomer: Signed Name\nRef: 805-TEST\nAmount: $123.45\nMethod: Stripe\nBalance left: $876.55",
     statusCallback: expect.stringContaining("?alert=alert-1"), timeoutMs: 10000 }));
   expect(writes.at(-1)).toMatchObject({ status: "accepted", provider_sid: "SMfixture" });
-  await deliverStripePaymentAlerts(db, sender);
+  await deliverStripePaymentAlerts(db, sender, { paymentIntentId: "pi_paid" });
   expect(sender).toHaveBeenCalledTimes(1);
+});
+it("does not scan older queued alerts when no new payment is named", async () => {
+  vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true");
+  const db = { from: vi.fn() } as any;
+  expect(await deliverStripePaymentAlerts(db, sender)).toEqual({ status: "event_driven", attempted: 0 });
+  expect(db.from).not.toHaveBeenCalled();
+  expect(sender).not.toHaveBeenCalled();
 });
 it.each(["", "+18057931853"])("holds alerts for a missing recipient or a sender/recipient collision: %s", async recipient => {
   vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true"); vi.stubEnv("STRIPE_PAYMENT_ALERT_TO", recipient);
@@ -84,22 +91,24 @@ it.each(["", "+18057931853"])("holds alerts for a missing recipient or a sender/
 });
 it("does not send an unpaid checkout or a claim won by another worker", async () => {
   vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true");
-  await deliverStripePaymentAlerts(fixture({ status: "open" }).db, sender);
-  await deliverStripePaymentAlerts(fixture({ claim: false }).db, sender);
+  await deliverStripePaymentAlerts(fixture({ status: "open" }).db, sender, { paymentIntentId: "pi_paid" });
+  await deliverStripePaymentAlerts(fixture({ claim: false }).db, sender, { paymentIntentId: "pi_paid" });
   expect(sender).not.toHaveBeenCalled();
 });
 it("leaves a lookup failure queued and does not text incorrect customer details", async () => {
   vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true"); const { db, writes } = fixture({ quoteError: true });
-  await expect(deliverStripePaymentAlerts(db, sender)).rejects.toThrow("quote unavailable");
+  await expect(deliverStripePaymentAlerts(db, sender, { paymentIntentId: "pi_paid" })).rejects.toThrow("quote unavailable");
   expect(writes).toEqual([]); expect(sender).not.toHaveBeenCalled();
 });
 it("holds an ambiguous provider result instead of blindly sending again", async () => {
   vi.stubEnv("STRIPE_OWNER_ALERTS_ENABLED", "true"); sender.mockResolvedValue({ sent: false, uncertain: true, error: "timeout" });
-  const { db, writes } = fixture(); await deliverStripePaymentAlerts(db, sender); await deliverStripePaymentAlerts(db, sender);
+  const { db, writes } = fixture(); await deliverStripePaymentAlerts(db, sender, { paymentIntentId: "pi_paid" }); await deliverStripePaymentAlerts(db, sender, { paymentIntentId: "pi_paid" });
   expect(writes.at(-1)).toMatchObject({ status: "unknown" }); expect(sender).toHaveBeenCalledTimes(1);
 });
 it("labels missing contact information and normalizes line breaks", () => {
   const body = buildStripePaymentAlert({ amountCents: 58900, purpose: "balance", name: "Test\nCustomer" });
-  expect(body).toContain("Balance: $589.00"); expect(body).toContain("Customer: Test Customer");
-  expect(body).toContain("Address: Not recorded"); expect(body).toContain("Phone: Not recorded");
+  expect(body).toContain("Amount: $589.00"); expect(body).toContain("Customer: Test Customer");
+  expect(body).toContain("Method: Stripe");
+  expect(body).toContain("Ref: Not recorded"); expect(body).toContain("Balance left: Not recorded");
+  expect(body).not.toContain("\n\n");
 });
