@@ -65,7 +65,6 @@ describe("quoteProductDetails", () => {
       "Requires Takedown: false",
     ])).toEqual([
       { label: "Control Type", value: "Hidden Tiltrod" },
-      { label: "Control Side", value: "Left" },
     ]);
   });
 });

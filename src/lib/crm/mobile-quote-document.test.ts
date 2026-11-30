@@ -93,8 +93,7 @@ describe("authenticated mobile document and existing signing guard", () => {
     };
     for (const document of [await loadPublicQuoteById(db, quote.id), await loadPublicQuoteByToken(db, quote.share_token)]) {
       expect(document?.total).toBe(450);
-      expect(JSON.stringify(document)).not.toMatch(/Dealer Cost|111\.3/);
-      expect(JSON.stringify(document)).toContain("Fabric Covered");
+      expect(JSON.stringify(document)).not.toMatch(/Dealer Cost|111\.3|Fabric Covered|Hem Bar/);
     }
     expect(mutate).not.toHaveBeenCalled();
   });

@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { anatomyReferenceArtwork } from './anatomy-reference-artwork';
 import { ContractAnatomy } from '@/components/quote/ContractAnatomy';
 import { contractAnatomy, contractAnatomyLabels, anatomySelectionGroup } from './contract-anatomy';
+import { contractIllustration } from './contract-illustrations';
 import { anatomyPreviewProduct, anatomyProductIndex } from './contract-anatomy-catalog';
 import { catalog } from './catalog';
 import { PRODUCT_TYPES } from '@mts/lib/quoteConstants';
@@ -87,16 +88,18 @@ describe('visual contract catalog and saved selections', () => {
     const html=renderToStaticMarkup(createElement(ContractAnatomy,{productType:'Roller Shades',room:'Living Room',options:['Lift System: Motorized']}));
     expect(html).toContain('data-anatomy-anchor="remote"');
   });
-  it.each(['Wood Blinds', 'Faux Wood Blinds', 'Mini Blinds'])('attaches %s control leaders to the visible wand in every label layout', productType => {
+  it.each(['Wood Blinds', 'Faux Wood Blinds', 'Mini Blinds'])('draws %s wand artwork from the saved side without printing the manufacturer control field', productType => {
     for (const side of ['Left', 'Right']) for (const layout of ['grouped', 'centered', 'classic', 'compact', 'bordered'] as const) {
       const options = [`Control Side: ${side}`, 'Material: 2 inch slats', 'Color: Limed White', 'Mount Type: Inside Mount'];
       const model = contractAnatomyLabels(productType, options, undefined, layout);
-      const control = model.callouts.find(c => c.part === 'control')!;
-      expect(control.anchor).toBe('wand');
-      expect(control.point[0] < 50).toBe(side === 'Left');
-      expect(control.point[1]).toBe(40);
+      expect(model.specifications.some(detail => /control side/i.test(detail.label))).toBe(false);
+      const art = contractIllustration(productType, options);
+      expect(art?.alt.toLowerCase()).toContain(side.toLowerCase());
+      if (side === 'Right' && productType === 'Faux Wood Blinds') expect(art?.src).toContain('faux-wood-wand-right');
+      if (side === 'Right' && productType !== 'Faux Wood Blinds') expect(art?.mirror).toBe(true);
       const html = renderToStaticMarkup(createElement(ContractAnatomy, {productType, room:'Office', layout, options}));
-      expect(html).toContain('data-anatomy-anchor="wand"');
+      expect(html).not.toContain('Control Side');
+      expect(html).toContain(art?.src.split('/').pop() ?? 'missing-artwork');
     }
   });
   it('does not attach a wand leader to unrecorded or conflicting blind controls', () => {
@@ -130,24 +133,23 @@ describe('visual contract catalog and saved selections', () => {
       expect(html).toContain('Center pull tab');
     }
   });
-  it('omits default standard roll but retains reverse roll', () => {
+  it('omits roll type from the customer specification', () => {
     const base=['Lift System: Cordless'];
-    for(const value of ['Standard','Standard Roll']) {
+    for(const value of ['Standard','Standard Roll','Reverse']) {
       const model=contractAnatomy('Roller Shades',[...base,`Roll Type: ${value}`]);
-      expect(model.specifications.some(d=>/roll/i.test(d.label))).toBe(false);
+      expect(model.specifications.some(d=>/roll type/i.test(d.label))).toBe(false);
       expect(model.callouts.some(c=>c.part==='roll')).toBe(false);
     }
-    expect(contractAnatomy('Roller Shades',[...base,'Roll Type: Reverse']).callouts.find(c=>c.part==='roll')?.details[0].value).toBe('Reverse');
   });
   it('places mount in construction and fit without a separate pointer', () => {
     for (const mount of ['Inside mount','Outside mount']) {
       const html = renderToStaticMarkup(createElement(ContractAnatomy,{productType:'Roller Shades',room:'Living Room',layout:'grouped',options:['Lift System: Cordless','Hem Bar: Fabric Covered',`Mount Type: ${mount}`]}));
       expect(html).toContain('aria-label="Construction &amp; fit"');
       expect(html).toContain(`>Mount Type</span><strong>${mount}</strong>`);
+      expect(html).not.toContain('Hem Bar');
+      expect(html).not.toContain('Fabric Covered');
       expect(html.match(new RegExp(mount, 'g'))).toHaveLength(1);
       expect(html).not.toContain(` (${mount})`);
-      expect(html).not.toContain('data-callout-part="frame"');
-      expect(html).toContain('data-callout-part="bottom"');
     }
   });
   it('preserves numbered selections and fabric performance in every summary design', () => {

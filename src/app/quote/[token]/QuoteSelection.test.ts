@@ -404,7 +404,7 @@ describe("contract artwork follows each saved option", () => {
     expect(html).toContain("roller-open-roll-loop-left.webp");
     expect(html).toContain("roller-open-roll-loop-right.webp");
     expect(html).toContain("$509.40");
-    expect(html).toContain("Control Side");
+    expect(html).not.toContain("Control Side");
     expect(html).not.toContain("remote.webp");
     expect(html).not.toContain("portfolio-enhanced");
   });

@@ -31,6 +31,11 @@ import {
   PRODUCT_COLOR_SURCHARGE_DETAIL,
   PRODUCT_COLOR_TYPE_DETAIL,
 } from "@mts/lib/productColorCatalog";
+import {
+  customerVisibleNoteText,
+  formatCustomerDiscountPercent,
+  isCustomerHiddenOptionKey,
+} from "@/lib/quote/customer-option-visibility";
 import type { SalesQuoteDesign } from "@mts/types/quote";
 
 export interface QuoteDesignDetail {
@@ -124,7 +129,11 @@ const INTERNAL_OPTION_KEY_SUFFIXES = [
   "_source_page",
 ];
 
-export function getQuoteDesignDetails(design: SalesQuoteDesign): QuoteDesignDetail[] {
+export function getQuoteDesignDetails(
+  design: SalesQuoteDesign,
+  presentation: { audience?: "customer" | "internal" } = {},
+): QuoteDesignDetail[] {
+  const customerView = presentation.audience === "customer";
   const details: QuoteDesignDetail[] = [];
 
   DIRECT_DETAIL_FIELDS.forEach(([label, key]) => {
@@ -189,7 +198,13 @@ export function getQuoteDesignDetails(design: SalesQuoteDesign): QuoteDesignDeta
   }
 
   Object.entries(options).forEach(([key, value]) => {
-    if (!hasValue(value) || isInternalOptionKey(key)) return;
+    if (customerView && (key === "customer_note" || key === "customer_notes")) return;
+    if (customerView && key === "discount_percent") {
+      const discount = formatCustomerDiscountPercent(value);
+      if (discount) details.push({ label: "Discount", value: discount });
+      return;
+    }
+    if (!hasValue(value) || isInternalOptionKey(key) || (customerView && isCustomerHiddenOptionKey(key))) return;
     // Imported Roller rows may retain the former valance inside options_json.
     // The visible selection is persisted on the design and is the contract value.
     if (key === "valance" && design.supplier?.trim().toLowerCase() === "norman" &&
@@ -248,11 +263,20 @@ export function getQuoteDesignDetails(design: SalesQuoteDesign): QuoteDesignDeta
     }
     // Unknown structured records are not a customer description. Preserve simple
     // historical choices, but never recursively publish source or assembly JSON.
+    // Nested objects such as options_json.internal_spec_v1 stay off the page.
     if (typeof value === "object" && (!Array.isArray(value) || value.some(item => item !== null && typeof item === "object"))) return;
     details.push({ label: humanizeKey(key), value: formatOptionValue(value) });
   });
 
-  if (design.notes) details.push({ label: "Notes", value: design.notes });
+  if (!customerView && design.notes) details.push({ label: "Notes", value: design.notes });
+  if (customerView) {
+    const note = customerVisibleNoteText(
+      (design as SalesQuoteDesign & { customer_notes?: unknown }).customer_notes,
+      options.customer_note,
+      options.customer_notes,
+    );
+    if (note) details.push({ label: "Notes", value: note });
+  }
 
   return details;
 }
