@@ -68,6 +68,17 @@ function fakeSupabase(options: {
 }
 
 describe("soldQuoteSmsRecipients", () => {
+  it("keeps sold-contract recipients independent of paused escalation recipients", () => {
+    expect(soldQuoteSmsRecipients({
+      SOLD_QUOTE_MIKE_SMS_NUMBER: "+18052985555",
+      SOLD_QUOTE_JESSICA_SMS_NUMBER: "+18059144917",
+      MIKE_805_SALES_SMS_NUMBER: "paused",
+      JESSICA_805_SALES_SMS_NUMBER: "paused",
+    })).toEqual([
+      { input: "+18052985555", e164: "+18052985555", role: "primary" },
+      { input: "+18059144917", e164: "+18059144917", role: "staff" },
+    ]);
+  });
   it("uses configured Michael and Jessica numbers and deduplicates extras", () => {
     expect(
       soldQuoteSmsRecipients({
@@ -143,7 +154,7 @@ describe("sendSoldQuoteSmsNotifications", () => {
     }, smsSender);
 
     expect(smsSender).toHaveBeenCalledTimes(2);
-    expect(smsSender.mock.calls.map(call => call[0].ownerAlert)).toEqual([true, undefined]);
+    expect(smsSender.mock.calls.map(call => call[0].ownerAlert)).toEqual([true, true]);
     expect(smsSender).toHaveBeenCalledWith(expect.objectContaining({
       statusCallback: "https://example.com/status",
     }));

@@ -53,6 +53,8 @@ type DeliveryRow = {
 };
 
 type SoldQuoteRecipientEnv = {
+  SOLD_QUOTE_MIKE_SMS_NUMBER?: string;
+  SOLD_QUOTE_JESSICA_SMS_NUMBER?: string;
   MIKE_805_SALES_SMS_NUMBER?: string;
   JESSICA_805_SALES_SMS_NUMBER?: string;
   CRM_SOLD_QUOTE_SMS_NUMBERS?: string;
@@ -63,8 +65,9 @@ function recipientKey(recipient: SoldQuoteSmsRecipient): string {
 }
 
 /**
- * Michael and Jessica's documented settings replace their established fallback
- * numbers, and the comma-separated shop setting can add recipients. Entries
+ * Sale-specific settings override shared staff settings so pausing escalation
+ * reminders does not pause contract alerts. Established numbers remain the
+ * fallback, and the comma-separated shop setting can add recipients. Entries
  * are normalized and deduplicated so a configured fallback is never texted
  * twice.
  */
@@ -75,11 +78,11 @@ export function soldQuoteSmsRecipients(
     SOLD_QUOTE_NOTIFICATION_RECIPIENTS;
   const raw = [
     {
-      input: env.MIKE_805_SALES_SMS_NUMBER || defaultPrimary,
+      input: env.SOLD_QUOTE_MIKE_SMS_NUMBER || env.MIKE_805_SALES_SMS_NUMBER || defaultPrimary,
       role: "primary" as const,
     },
     {
-      input: env.JESSICA_805_SALES_SMS_NUMBER || defaultJessica,
+      input: env.SOLD_QUOTE_JESSICA_SMS_NUMBER || env.JESSICA_805_SALES_SMS_NUMBER || defaultJessica,
       role: "staff" as const,
     },
     ...retainedRecipients.map((input) => ({
@@ -336,7 +339,9 @@ export async function sendSoldQuoteSmsNotifications(
 
     const result = await smsSender({
       to: recipient.e164 || recipient.input,
-      ...(recipient.role === "primary" ? { ownerAlert: true } : {}),
+      // All sold-contract staff alerts use the owner's designated 805 sender.
+      // Pin From for Jessica too instead of letting the shared pool choose it.
+      ownerAlert: true,
       body,
       statusCallback,
       timeoutMs: 15_000,
