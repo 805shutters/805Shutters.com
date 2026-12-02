@@ -285,6 +285,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     "/api/booking/confirmation-image": ["./public/images/team/jessica-design-consultant.png", "./public/brand/805-shutters-logo-header.png"],
     "/api/cron/customer-signed-contract-email": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+    "/api/crm/sales-quotes/[id]/pdf": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/crm/quote-front-door/batch-next-field": ["./data/quote-button-catalog.json"],
     "/api/crm/quote-front-door/batch-validate": ["./data/quote-button-catalog.json"],
     "/api/crm/quote-hub/**/*": [

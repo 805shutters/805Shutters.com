@@ -1146,7 +1146,7 @@ function designSortOrder(label: unknown, fallback: number) {
   return fallback;
 }
 
-function mapLegacyProductId(productType: unknown) {
+export function mapLegacyProductId(productType: unknown) {
   const lower = String(productType || "").toLowerCase();
   if (lower.includes("roller") || lower.includes("solar") || lower.includes("blackout")) return "roller";
   if (lower.includes("roman")) return "roman";
