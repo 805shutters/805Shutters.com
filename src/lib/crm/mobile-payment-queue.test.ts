@@ -87,3 +87,11 @@ describe("mobile next-payment queue", () => {
     expect(filterMobilePaymentCustomers(rows, "", "", "archived")).toEqual([]);
   });
 });
+
+it("preserves the exact receipt ledger target for quotes and unlinked legacy entries", () => {
+  expect(buildMobilePaymentQueue(fixture())[0].paymentTarget).toEqual({ kind: "quote", id: "q1" });
+  const data = fixture();
+  data.quotes = []; data.jobs = []; data.customerProducts = [];
+  Object.assign(data.bookkeepingRows[0], { id: "entry1", source: "legacy_sheet", quoteId: null, jobId: null });
+  expect(buildMobilePaymentQueue(data)[0].paymentTarget).toEqual({ kind: "entry", id: "entry1" });
+});

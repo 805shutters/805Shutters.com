@@ -5,6 +5,7 @@ import { mobileCustomerMatchesLetter, type MobileCustomerResult } from "./mobile
 import type { CrmDashboardData } from "./types";
 
 export type MobilePaymentCustomer = MobileCustomerResult & {
+  paymentTarget?: { kind: "quote" | "entry"; id: string } | null;
   outstanding: number | null;
   paid: number | null;
   dueType: "deposit" | "balance" | null;
@@ -42,6 +43,10 @@ export function buildMobilePaymentQueue(data: CrmDashboardData): MobilePaymentCu
       && outstanding !== null && outstanding > 0.005 && amountDue > 0.005;
     const quoteId = s.quote?.id || s.row?.quoteId || null;
     return [{
+      paymentTarget: s.row ? s.row.source === "crm_quote"
+        ? s.row.quoteId ? { kind: "quote", id: s.row.quoteId } : null
+        : { kind: "entry", id: s.row.id }
+        : s.quote && item.sold ? { kind: "quote", id: s.quote.id } : null,
       id: s.id, jobId: s.job?.id || s.quote?.job_id || s.row?.jobId || "", quoteId,
       name: s.customerName, phone: s.phone, email: s.email,
       address: [s.address, s.job?.city].filter(Boolean).join(", ") || null,

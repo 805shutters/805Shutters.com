@@ -9,6 +9,7 @@ import { mobilePhoneTarget } from '@/lib/crm/mobile-customers';
 import { paymentMoney as money, squarePaymentMessage, validPaymentAmount, type CustomerPaymentChoice } from '@/lib/crm/customer-payment-request';
 import { outstandingAge, paymentLinkActivityLabel, type OutstandingPaymentLink, type PaymentLinkActivity } from '@/lib/crm/payment-link-activity';
 import styles from './CustomerPaymentsWorkspace.module.css';
+import { CustomerReceivedPayment, canRecordReceivedPayment, receivedMethods, type ReceivedMethod } from './CustomerReceivedPayment';
 
 type Channel = 'text' | 'email';
 type Filter = 'owing' | 'deposit' | 'balance' | 'all';
@@ -23,6 +24,8 @@ const matches = (item: PaymentLinkActivity, row: MobilePaymentCustomer) => item.
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('');
 
 export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
+  const [receipt, setReceipt] = useState<{ row: MobilePaymentCustomer; method: ReceivedMethod } | null>(null);
+  const [receiptNotice, setReceiptNotice] = useState('');
   const [rows, setRows] = useState<MobilePaymentCustomer[]>([]);
   const [links, setLinks] = useState<OutstandingPaymentLink[]>([]), [linksError, setLinksError] = useState('');
   const [linksLimited, setLinksLimited] = useState(false);
@@ -86,8 +89,8 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   const amountValid = validPaymentAmount(amount) && current?.outstanding !== null && amount <= (current?.outstanding ?? 0);
   const recipient = current ? channel === 'text' ? current.phone : current.email : null;
   const contactValid = channel === 'text' ? Boolean(mobilePhoneTarget(recipient)) : validEmail(recipient);
-  // Only an unresolved attempt locks navigation. A successful send has a separate review step for resends.
-  const locked = sending || (attempt !== null && !accepted);
+  // Keep a receipt review or unresolved send on its selected customer.
+  const locked = Boolean(receipt) || sending || (attempt !== null && !accepted);
   const formLocked = locked || accepted;
   const ready = Boolean(current && eligible(current) && amountValid && contactValid && !loading && !error && !activityError && !linksError);
   const message = current && amountValid ? squarePaymentMessage(current.name, '[Secure payment link]', {
@@ -109,6 +112,12 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
     setSendError(''); setNotice(''); setAttempt(null); setAccepted(false);
     requestAnimationFrame(() => { panel.current?.focus({ preventScroll: true }); if (window.innerWidth < 1000) panel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     // Every new review reads current balances, including a deliberate resend after success.
+    void refresh();
+  }
+  function recordReceived(row: MobilePaymentCustomer, method: ReceivedMethod) {
+    if (locked || loading || error || !canRecordReceivedPayment(row)) return;
+    setReceipt({ row, method }); setReceiptNotice('');
+    requestAnimationFrame(() => { panel.current?.focus({ preventScroll: true }); if (window.innerWidth < 1000) panel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     void refresh();
   }
   async function send() {
@@ -135,7 +144,7 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
   function closeRequest() { setAttempt(null); setAccepted(false); setSelected(null); setNotice(''); setSendError(''); void refresh(); }
 
   return <section className={styles.workspace} aria-label="Customer payments">
-    <header className={styles.intro}><div><span className={styles.eyebrow}>PAYMENT LINKS</span><h2>A friendly follow-up starts here.</h2><p>Choose a customer, review the amount, and send a secure link their way.</p></div><button className={styles.button} disabled={loading || locked} onClick={() => void refresh()}><RefreshCw size={16} aria-hidden="true" />Refresh</button></header>
+    <header className={styles.intro}><div><span className={styles.eyebrow}>CUSTOMER PAYMENTS</span><h2>Collect and record customer payments.</h2><p>Send a secure link or record a payment received by cash, check, or Zelle.</p></div><button className={styles.button} disabled={loading || locked} onClick={() => void refresh()}><RefreshCw size={16} aria-hidden="true" />Refresh</button></header>
     <div className={styles.overview} aria-label="Outstanding payment overview">
       <div><span><Users size={17} aria-hidden="true" />Jobs with a balance</span><strong>{loading && !rows.length ? '—' : owing.length}</strong><small>Across all sold contracts</small></div>
       <div><span>Deposits to collect</span><strong>{loading && !rows.length ? '—' : money(owing.reduce((sum, row) => sum + row.deposit, 0))}</strong><small>Remaining deposit amounts</small></div>
@@ -146,8 +155,9 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
     {activityError && <p className={styles.error} role="alert">{activityError}</p>}
     {linksError && <p className={styles.error} role="alert">{linksError}</p>}
     {unverified.length > 0 && <p className={styles.error} role="alert">{unverified.length} sold {unverified.length === 1 ? 'contract has an' : 'contracts have'} unverified balance. Review All customers; these amounts are excluded from the totals.</p>}
-    {locked && !sending && <p className={styles.pendingBanner}><Clock3 size={18} aria-hidden="true" />A send needs confirmation. Check its status in the payment panel before sending another message.</p>}
-    <div className={styles.layout} data-selected={Boolean(current)}>
+    {attempt && !accepted && !sending && <p className={styles.pendingBanner}><Clock3 size={18} aria-hidden="true" />A send needs confirmation. Check its status in the payment panel before sending another message.</p>}
+    {receiptNotice && <p className={styles.notice} role="status">{receiptNotice}</p>}
+    <div className={styles.layout} data-selected={Boolean(current || receipt)}>
       <div className={styles.list}>
         <header className={styles.listHeader}><h2>{listView === 'outstanding' ? 'Outstanding payments' : 'Customers'}</h2><span>{filtered.length} {filtered.length === 1 ? 'result' : 'results'}</span></header>
         <div className={styles.listViews} aria-label="Customer list view"><button aria-pressed={listView === 'outstanding'} onClick={() => setListView('outstanding')}>Outstanding</button><button aria-pressed={listView === 'customers'} onClick={() => { setListView('customers'); setFilter('all'); }}>All customers</button></div>
@@ -169,14 +179,16 @@ export function CustomerPaymentsWorkspace({ session }: { session: Session }) {
             <p className={styles.rowNote}>{row.products.join(' · ') || 'Customer payment'}</p>
             <div className={styles.rowFooter}><span className={styles.badge} data-paid={row.paidInFull}>{row.archived ? 'Archived' : !row.sold ? 'Sale not recorded' : row.outstanding === null ? 'Needs review' : row.outstanding <= 0 ? row.paidInFull ? 'Paid in full' : 'No balance' : row.deposit > 0 ? 'Deposit due' : 'Balance due'}</span>
               <button className={styles.rowAction} disabled={locked || loading || Boolean(error) || !eligible(row)} onClick={() => choose(row)} aria-label={`${lastSent || link ? 'Resend' : 'Send'} payment link to ${row.name}, ${row.project}`}>{lastSent || link ? <RefreshCw size={14} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}{row.paidInFull ? 'Fully paid' : lastSent || link ? 'Resend link' : 'Send link'}</button></div>
+            <div className={styles.receiptActions} aria-label={`Record payment received from ${row.name}, ${row.project}`}><span>Paid by</span>{(Object.keys(receivedMethods) as ReceivedMethod[]).map(method => <button type="button" key={method} className={styles.button} disabled={locked || loading || Boolean(error) || !canRecordReceivedPayment(row)} onClick={() => recordReceived(row, method)} aria-label={`Record ${receivedMethods[method]} payment for ${row.name}, ${row.project}`}>{receivedMethods[method]}</button>)}</div>
             {lastSent && listView === 'customers' && <p className={styles.lastSent}><Clock3 size={13} aria-hidden="true" />Last {lastSent.channel === 'text' ? 'text' : 'email'} accepted · {stamp(lastSent.createdAt)}</p>}
             {!eligible(row) && row.outstanding !== null && row.outstanding > 0 && <p className={styles.rowNote}>{row.archived ? 'Restore this job before requesting payment.' : !row.sold ? 'Record the sale before requesting payment here.' : 'A linked customer contract is needed to send a payment link.'}</p>}
           </article>;
         })}</div>
         {!loading && !error && !filtered.length && <div className={styles.emptyList}><Search size={24} aria-hidden="true" /><strong>{listView === 'outstanding' && !term ? 'No outstanding balances' : 'No customers found'}</strong><p>{listView === 'outstanding' && !term ? 'No sold contracts have a verified remaining balance.' : 'Try a different name or payment status.'}</p><button className={styles.button} onClick={() => { setQuery(''); setFilter('all'); setListView('customers'); }}>View all customers</button></div>}
       </div>
-      <aside className={styles.panel} ref={panel} tabIndex={-1} aria-label="Send payment link">
-        {current ? <>
+      <aside className={styles.panel} ref={panel} tabIndex={-1} aria-label={receipt ? "Received payment panel" : "Send payment link"}>
+        {receipt ? <CustomerReceivedPayment row={receipt.row} latest={error ? undefined : rows.find(row => row.id === receipt.row.id)} method={receipt.method} token={session.access_token} refreshing={loading}
+          onClose={() => { setReceipt(null); void refresh(); }} onSaved={message => { setReceiptNotice(message); setReceipt(null); setSelected(null); setAttempt(null); setAccepted(false); void refresh(); }} /> : current ? <>
           <header className={styles.panelHeading}><div><span className={styles.eyebrow}>{previouslySent ? 'FOLLOW UP' : 'NEW REQUEST'}</span><h2>{accepted ? 'Your link is on its way' : previouslySent ? 'Resend a payment link' : 'Request a payment'}</h2></div><button className={styles.iconButton} aria-label="Close payment panel" disabled={locked} onClick={closeRequest}><X size={20} /></button></header>
           <div className={styles.customerHeading}><span className={styles.avatar} aria-hidden="true">{initials(current.name)}</span><div><strong>{current.name}</strong><p className={styles.muted}>{current.project}</p></div></div>
           <p className={styles.jobStatus}>Job status: <strong>{current.jobStatus || 'Status unavailable'}</strong></p>
