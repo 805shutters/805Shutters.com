@@ -75,6 +75,18 @@ it('reopens an automatically closed parent when its last sale is archived',async
  expect((await db.query('select meta from crm_quotes')).rows[0]).toMatchObject({meta:{payment_progress:{closed:false}}});
 });
 
+it('voiding a deposit receipt flips deposit completion and restores the balance',async()=>{
+ await receipt(500,'check','Check deposit',q,'mercury-void');
+ const before=(await db.query<{status:string;balance_due:number;meta:{payment_progress:{depositComplete:boolean;depositPaid:number;balanceDue:number}}}>('select status,balance_due::float8 balance_due,meta from crm_quotes where id=$1',[q])).rows[0];
+ expect(before).toMatchObject({status:'sold',balance_due:500,meta:{payment_progress:{depositComplete:true,depositPaid:500,balanceDue:500}}});
+ expect(await state()).toMatchObject({status:'ordered',deposit_paid:500,meta:{payment_progress:{closed:false,balanceDue:500}}});
+ await db.query("update crm_quote_bookkeeping_payments set amount=0, payment_label='Check deposit VOIDED' where external_id='mercury-void'");
+ const after=(await db.query<{status:string;balance_due:number;meta:{payment_progress:{depositComplete:boolean;depositPaid:number;balanceDue:number}}}>('select status,balance_due::float8 balance_due,meta from crm_quotes where id=$1',[q])).rows[0];
+ expect(after).toMatchObject({status:'sold',balance_due:1000,meta:{payment_progress:{depositComplete:false,depositPaid:0,balanceDue:1000}}});
+ expect(await state()).toMatchObject({status:'ordered',deposit_paid:0,meta:{payment_progress:{closed:false,balanceDue:1000}}});
+ expect((await db.query('select id,amount::float8 amount,payment_label from crm_quote_bookkeeping_payments')).rows).toEqual([{id:expect.any(String),amount:0,payment_label:'Check deposit VOIDED'}]);
+});
+
 it('does not enqueue old installer packets during payment reconciliation',async()=>{
  await db.exec('create trigger crm_quotes_enqueue_installer_delivery after update on crm_quotes for each row execute function installer_delivery_enqueue_base_trigger()');
  await receipt(500);await receipt(500);

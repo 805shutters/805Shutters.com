@@ -42,12 +42,13 @@ const quoteReadTables = [
 describe("bot role function grants migration", () => {
   it("sorts after the lock migration and stays additive", () => {
     const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
-    expect(names.at(-1)).toBe("20261130145948_owner_payment_alerts.sql");
-    expect(names.at(-2)).toBe("20261129223000_po_and_side_mark_format.sql");
-    expect(names.at(-3)).toBe("20261129203000_crm_staff_text_policy.sql");
-    expect(names.at(-4)).toBe("20261129180000_crm_staff_escalations.sql");
-    expect(names.at(-5)).toBe("20261129160000_bot_role_function_grants.sql");
-    expect(names.at(-6)).toBe("20261129150000_lock_security_definer_functions.sql");
+    expect(names.at(-1)).toBe("20261202120000_email_intake_payment_void.sql");
+    expect(names.at(-2)).toBe("20261130145948_owner_payment_alerts.sql");
+    expect(names.at(-3)).toBe("20261129223000_po_and_side_mark_format.sql");
+    expect(names.at(-4)).toBe("20261129203000_crm_staff_text_policy.sql");
+    expect(names.at(-5)).toBe("20261129180000_crm_staff_escalations.sql");
+    expect(names.at(-6)).toBe("20261129160000_bot_role_function_grants.sql");
+    expect(names.at(-7)).toBe("20261129150000_lock_security_definer_functions.sql");
     expect(executable).not.toMatch(/\bdrop\b/i);
     expect(executable).not.toMatch(/\bdelete\s+from\b/i);
     expect(executable).not.toMatch(/\balter\s+table\b/i);

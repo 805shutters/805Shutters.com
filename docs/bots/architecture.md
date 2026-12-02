@@ -49,13 +49,13 @@ The live read cannot answer a free-form question. It returns the fixed columns f
 
 CRM Writer records one manufacturer or payment email onto an existing 805 job. The bot is also called Email Intake. The token is `EMAIL_INTAKE_BOT_TOKEN`.
 
-- **Input.** `POST /api/crm/email-intake/` . `crmWriterRequestSchema` is `parseEmailIntakeBody` plus the financial parsers in `src/lib/crm/email-intake/schema.ts`. Required: `message_id`, `type`, and `job_number` or `quote_id`. Types are `ORDER_CONFIRMED`, `COST`, `SHIPPED`, `DELIVERED`, `BACKORDER`, `CONTRACT_COPY`, `MEASURE_DOC`, `CUSTOMER_EMAIL`, `INSTALL_INVOICE`, `PAYMENT`. Job numbers are canonical 805 ids (`805-0172`, `805-A2K`, and the other legacy shapes). Manufacturer is Norman, Onyx, Lotus, or Sundance when present.
-- **Output.** `crmWriterOperationalResponseSchema` for the eight non-financial types (`applied`, ids, `writes`, optional `dry_run`). `crmWriterPaymentResponseSchema` and `crmWriterInvoiceResponseSchema` for the two financial types. `crmWriterResponseSchema` is the union.
-- **Route writes.** The handler uses the server service role, not `bot_crm_writer`. It updates `crm_jobs` and may write `crm_quote_bookkeeping_entries`, `crm_vendor_order_drafts`, `crm_order_cogs_emails`, `crm_shipping_notices`, `crm_activity_events`, `crm_quote_bookkeeping_payments`, and the installation-invoice audit. `PAYMENT` inserts a bookkeeping payment for a payment that already happened. It does not call the Stripe or Square reconciliation RPCs. `INSTALL_INVOICE` records the invoice amount. `BACKORDER` is logged and does not change status. `CONTRACT_COPY` and `MEASURE_DOC` are logged only.
+- **Input.** `POST /api/crm/email-intake/` . `crmWriterRequestSchema` is `parseEmailIntakeBody` plus the financial parsers in `src/lib/crm/email-intake/schema.ts`. Required: `message_id`, `type`, and `job_number` or `quote_id`. Types are `ORDER_CONFIRMED`, `COST`, `SHIPPED`, `DELIVERED`, `BACKORDER`, `CONTRACT_COPY`, `MEASURE_DOC`, `CUSTOMER_EMAIL`, `INSTALL_INVOICE`, `PAYMENT`, `PAYMENT_VOID`. Job numbers are canonical 805 ids (`805-0172`, `805-A2K`, and the other legacy shapes). Manufacturer is Norman, Onyx, Lotus, or Sundance when present.
+- **Output.** `crmWriterOperationalResponseSchema` for the eight non-financial types (`applied`, ids, `writes`, optional `dry_run`). `crmWriterPaymentResponseSchema`, `crmWriterPaymentVoidResponseSchema`, and `crmWriterInvoiceResponseSchema` for the financial types. `crmWriterResponseSchema` is the union.
+- **Route writes.** The handler uses the server service role, not `bot_crm_writer`. It updates `crm_jobs` and may write `crm_quote_bookkeeping_entries`, `crm_vendor_order_drafts`, `crm_order_cogs_emails`, `crm_shipping_notices`, `crm_activity_events`, `crm_quote_bookkeeping_payments`, and the installation-invoice audit. `PAYMENT` inserts a bookkeeping payment for a payment that already happened. Processor `check` is a Mercury check: `payment_type` `check`, label `Check deposit` or `Check balance`, `external_source` `mercury`, and `external_id` the Mercury transaction id. It does not call the Stripe or Square reconciliation RPCs. `PAYMENT_VOID` sets one existing payment's amount to 0, labels it VOIDED, and writes who, why, and when. It does not delete the row. `INSTALL_INVOICE` records the invoice amount. `BACKORDER` is logged and does not change status. `CONTRACT_COPY` and `MEASURE_DOC` are logged only.
 - **Role, when it is used as a login.** `bot_crm_writer` may `SELECT`, `INSERT`, and `UPDATE` on `crm_jobs`, `crm_calendar_events`, `crm_shipping_notices`, `crm_job_mts_install_links`, and `sales_805_appointments`. It may `SELECT` quote tables. No `DELETE`. No `EXECUTE`. The HTTP path does not open that login.
 - **RPCs.** The email-intake handler does not call one.
 
-Writer must not write a quote, send a quote, charge a card, send a payment link, or call any route except `POST /api/crm/email-intake/`. New intake type names are not in the repo. This contract does not add any.
+Writer must not write a quote, send a quote, charge a card, send a payment link, or call any route except `POST /api/crm/email-intake/`. `PAYMENT_VOID` corrects a payment recorded without bank evidence. It does not delete the row and it does not send a text.
 
 `805-TEST` is a staff-alert example. Email intake rejects it. A Writer job number has to be a real 805 id.
 
@@ -203,6 +203,7 @@ Bot-side setting names for those same values are not in this repo. Database logi
 `crmWriterRequestSchema`
 `crmWriterOperationalResponseSchema`
 `crmWriterPaymentResponseSchema`
+`crmWriterPaymentVoidResponseSchema`
 `crmWriterInvoiceResponseSchema`
 `crmWriterResponseSchema`
 `quoteBuilderDraftRequestSchema`

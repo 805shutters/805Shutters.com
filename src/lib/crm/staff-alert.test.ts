@@ -808,6 +808,7 @@ describe("staff alert migration", () => {
     const policy = "20261129203000_crm_staff_text_policy.sql";
     const poFormat = "20261129223000_po_and_side_mark_format.sql";
     const ownerPayments = "20261130145948_owner_payment_alerts.sql";
+    const paymentVoid = "20261202120000_email_intake_payment_void.sql";
     expect(names.includes(file)).toBe(true);
     expect(names.includes(customerEmail)).toBe(true);
     expect(names.includes(concierge)).toBe(true);
@@ -820,8 +821,9 @@ describe("staff alert migration", () => {
     expect(names.includes(policy)).toBe(true);
     expect(names.includes(poFormat)).toBe(true);
     expect(names.includes(ownerPayments)).toBe(true);
+    expect(names.includes(paymentVoid)).toBe(true);
     for (const name of names) {
-      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy, poFormat, ownerPayments].includes(name)) {
+      if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy, poFormat, ownerPayments, paymentVoid].includes(name)) {
         expect(file > name).toBe(true);
       }
     }
@@ -836,7 +838,8 @@ describe("staff alert migration", () => {
     expect(policy > escalations).toBe(true);
     expect(poFormat > policy).toBe(true);
     expect(ownerPayments > poFormat).toBe(true);
-    expect(names.at(-1)).toBe(ownerPayments);
+    expect(paymentVoid > ownerPayments).toBe(true);
+    expect(names.at(-1)).toBe(paymentVoid);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");

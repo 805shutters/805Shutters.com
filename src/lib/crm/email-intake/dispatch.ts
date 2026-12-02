@@ -3,7 +3,7 @@ import { CrmAuthError } from "@/lib/crm/auth";
 import { EMAIL_INTAKE_HANDLED_TYPES, isEmailIntakeHandledType } from "./constants";
 import { IntakeError } from "./errors";
 import { recordInstallationInvoice } from "./install-invoice";
-import { recordPayment } from "./payment";
+import { recordPayment, voidPayment } from "./payment";
 
 export { EMAIL_INTAKE_HANDLED_TYPES };
 
@@ -21,7 +21,7 @@ function statusFor(error: unknown) {
 }
 
 /**
- * Handles INSTALL_INVOICE and PAYMENT only.
+ * Handles INSTALL_INVOICE, PAYMENT, and PAYMENT_VOID only.
  * The email-intake HTTP route was not on origin, so this dispatcher is the
  * integration point: call it after bearer auth, and keep going when it returns null.
  */
@@ -38,7 +38,9 @@ export async function dispatchEmailIntake(db: SupabaseClient, input: unknown): P
   try {
     const body = type === "INSTALL_INVOICE"
       ? await recordInstallationInvoice(db, input)
-      : await recordPayment(db, input);
+      : type === "PAYMENT_VOID"
+        ? await voidPayment(db, input)
+        : await recordPayment(db, input);
     return { handled: true, status: 200, body };
   } catch (error) {
     const message = error instanceof Error && error.message ? error.message : "Email intake failed.";

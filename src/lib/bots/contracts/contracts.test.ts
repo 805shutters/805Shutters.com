@@ -17,6 +17,7 @@ import {
   crmWriterInvoiceResponseSchema,
   crmWriterOperationalResponseSchema,
   crmWriterPaymentResponseSchema,
+  crmWriterPaymentVoidResponseSchema,
   crmWriterRequestSchema,
   crmWriterResponseSchema,
   crmWriterTypesCoverIntake,
@@ -123,7 +124,7 @@ function ledgerSold() {
 describe("805 bot contracts", () => {
   it("keeps the Writer response types aligned with email intake", () => {
     expect(crmWriterTypesCoverIntake()).toBe(true);
-    expect(EMAIL_INTAKE_TYPES).toHaveLength(10);
+    expect(EMAIL_INTAKE_TYPES).toHaveLength(11);
   });
 
   it("parses quote-build-v1 shipping through the existing parser", () => {
@@ -227,6 +228,33 @@ describe("805 bot contracts", () => {
     };
     expect(crmWriterPaymentResponseSchema.parse(payment).payment.processor).toBe("zelle");
     expect(crmWriterPaymentResponseSchema.safeParse({ ...payment, charge: true }).success).toBe(false);
+    const check = {
+      ...payment,
+      message_id: "check-1",
+      payment: { ...payment.payment, processor: "check" as const, external_source: "mercury" as const, external_id: "txn-1", reference: "txn-1" },
+    };
+    expect(crmWriterPaymentResponseSchema.parse(check).payment.external_source).toBe("mercury");
+    const voided = {
+      type: "PAYMENT_VOID" as const,
+      dry_run: false,
+      reused: false,
+      applied: true,
+      message_id: "void-1",
+      quote_id: ID,
+      job_id: JOB,
+      job_number: "805-0172",
+      payment: { id: ID, amount: 0 as const, payment_label: "Check deposit VOIDED" },
+    };
+    expect(crmWriterPaymentVoidResponseSchema.parse(voided).payment.amount).toBe(0);
+    expect(crmWriterResponseSchema.parse(voided).type).toBe("PAYMENT_VOID");
+    expect(crmWriterPaymentVoidResponseSchema.safeParse({ ...voided, payment: { ...voided.payment, amount: 10 } }).success).toBe(false);
+    expect(crmWriterRequestSchema.parse({
+      message_id: "void-1",
+      type: "PAYMENT_VOID",
+      quote_id: ID,
+      payment_id: ID,
+      reason: "Recorded without bank evidence",
+    }).type).toBe("PAYMENT_VOID");
 
     const invoice = {
       type: "INSTALL_INVOICE" as const,

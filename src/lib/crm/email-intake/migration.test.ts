@@ -33,6 +33,7 @@ beforeAll(async () => {
   `);
   await db.exec(readFileSync("supabase/migrations/20261129010000_crm_email_intake.sql", "utf8"));
   await db.exec(readFileSync("supabase/migrations/20261129020000_email_intake_invoice_payment.sql", "utf8"));
+  await db.exec(readFileSync("supabase/migrations/20261202120000_email_intake_payment_void.sql", "utf8"));
 });
 
 afterAll(() => db.close());
@@ -45,7 +46,8 @@ it("allows INSTALL_INVOICE and PAYMENT after the email intake migration", async 
       (message_id, event_type, http_status, applied, result, payload)
     values
       ('invoice-1', 'INSTALL_INVOICE', 200, true, '{}', '{}'),
-      ('payment-1', 'PAYMENT', 200, true, '{}', '{}');
+      ('payment-1', 'PAYMENT', 200, true, '{}', '{}'),
+      ('void-1', 'PAYMENT_VOID', 200, true, '{}', '{}');
   `);
   await expect(db.exec(`
     insert into public.crm_email_intake_events

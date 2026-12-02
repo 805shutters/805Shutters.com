@@ -2,7 +2,7 @@ export { EMAIL_INTAKE_ACTOR, EMAIL_INTAKE_HANDLED_TYPES, isEmailIntakeHandledTyp
 export { dispatchEmailIntake, type EmailIntakeDispatchResult } from "./dispatch";
 export { IntakeError } from "./errors";
 export { recordInstallationInvoice } from "./install-invoice";
-export { recordPayment, zelleHubExternalId } from "./payment";
+export { recordPayment, voidPayment, zelleHubExternalId } from "./payment";
 export {
   INSTALL_INVOICE_FIELDS,
   INSTALL_INVOICE_INVOICE_FIELDS,
@@ -10,6 +10,8 @@ export {
   PAYMENT_PAYMENT_FIELDS,
   PAYMENT_PROCESSORS,
   PAYMENT_PURPOSES,
+  PAYMENT_VOID_FIELDS,
   parseInstallInvoice,
-  parsePayment
+  parsePayment,
+  parsePaymentVoid
 } from "./schema";

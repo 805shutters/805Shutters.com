@@ -1,15 +1,18 @@
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 import { sendSms } from "@/lib/notify/twilio";
-import { mercuryPaymentRequestId } from "@/lib/finance/mercury";
 import { POST } from "./route";
 
 vi.mock("@/lib/supabase-server", () => ({ getSupabaseServiceClient: vi.fn() }));
 vi.mock("@/lib/notify/twilio", () => ({ sendSms: vi.fn() }));
 
 const SECRET = "test-mercury-webhook-secret";
+const WAKE_SECRET = "test-banker-wake-secret";
+const WAKE_URL = "https://banker.example.test/mercury";
+const ACCOUNT_NUMBER = "123456789012";
 const OWNER = "+18055550101";
 const STAFF = "+18055550102";
 const ACCOUNT_805 = `AC${"4".repeat(32)}`;
@@ -192,7 +195,24 @@ it("rejects unsigned requests without reading the body, even when configuration 
   expect(console.info).not.toHaveBeenCalled();
 });
 
-it("deduplicates payments by transaction id even when Mercury uses a different event id", async () => {
+it("acknowledges webhook.verification without a database write or a wake", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubEnv("MERCURY_BANKER_WAKE_URL", WAKE_URL);
+  vi.stubEnv("MERCURY_BANKER_WAKE_SECRET", WAKE_SECRET);
+  const response = await POST(signedRequest({ type: "webhook.verification", id: "verify-1" }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ received: true, ignored: true });
+  expect(getSupabaseServiceClient).not.toHaveBeenCalled();
+  expect(db.tables.crm_mercury_events).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(sendSms).not.toHaveBeenCalled();
+});
+
+it("does not insert a payment when Mercury retries a check with a new event id", async () => {
   const db = memoryDb([quote(JANE, "Jane Doe", 1250.5)]);
   vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
   for (const id of ["evt-first", "evt-retry-new-id"]) {
@@ -200,9 +220,11 @@ it("deduplicates payments by transaction id even when Mercury uses a different e
     const signature = createHmac("sha256", SECRET).update(raw).digest("hex");
     expect((await POST(signedRequest(null, { raw, signature }))).status).toBe(200);
   }
+  expect(db.tables.crm_mercury_events).toHaveLength(2);
   expect(db.tables.crm_bank_credits).toHaveLength(1);
-  expect(db.paymentInserts).toHaveLength(1);
-  expect(db.paymentInserts[0].external_id).toBe(TRANSACTION);
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentInserts).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
   expect(sendSms).not.toHaveBeenCalled();
 });
 
@@ -248,7 +270,7 @@ it("fails closed when the webhook secret is unset", async () => {
   expect(sendSms).not.toHaveBeenCalled();
 });
 
-it("keeps a pending check, then matches it once when the deposit is sent", async () => {
+it("stores a pending check and a posted check without writing a payment", async () => {
   const db = memoryDb([
     quote(JANE, "Jane Doe", 1250.5),
     quote("dddddddd-4444-4444-8444-444444444444", "Jane Doe", 1250.5, { status: "archived" }),
@@ -270,23 +292,11 @@ it("keeps a pending check, then matches it once when the deposit is sent", async
   );
   expect(cleared.status).toBe(200);
   expect(await cleared.json()).toMatchObject({ received: true, duplicate: false });
-  expect(db.paymentInserts).toHaveLength(1);
-  expect(db.paymentInserts[0]).toMatchObject({
-    id: mercuryPaymentRequestId(TRANSACTION),
-    quote_id: JANE,
-    job_id: JANE_JOB,
-    payment_type: "check",
-    source: "manual",
-    amount: 1250.5,
-    paid_at: "2026-11-27",
-    external_source: "mercury",
-    external_id: TRANSACTION,
-  });
-  expect(db.paymentInserts[0].notes).toContain(TRANSACTION);
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentInserts).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
   expect(db.tables.crm_bank_credits[0]).toMatchObject({
-    match_status: "matched",
-    matched_quote_id: JANE,
-    matched_payment_id: mercuryPaymentRequestId(TRANSACTION),
+    match_status: "unmatched",
     status: "sent",
     counterparty_name: "JANE DOE, JR.",
   });
@@ -298,36 +308,25 @@ it("keeps a pending check, then matches it once when the deposit is sent", async
   );
   expect(replay.status).toBe(200);
   expect(await replay.json()).toMatchObject({ duplicate: true });
-  expect(db.paymentInserts).toHaveLength(1);
-  expect(db.paymentMutations).toEqual(["insert"]);
+  expect(db.paymentMutations).toEqual([]);
   expect(sendSms).not.toHaveBeenCalled();
 });
 
-it("rejects an amount-only match and asks Mike when no name agrees", async () => {
+it("does not write a payment or text anyone when no quote name agrees", async () => {
   const db = memoryDb([quote("aaaaaaaa-1111-4111-8111-111111111111", "Bob Smith", 1250.5), quote(JANE, "Jane Doe", 1250.51)]);
   vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
   const response = await POST(signedRequest(transaction("create", "evt-none", { ...deposit, status: "sent", postedAt: POSTED_AT })));
   expect(response.status).toBe(200);
-  expect(db.paymentInserts).toEqual([]);
-  expect(db.tables.crm_bank_credits[0].match_status).toBe("needs_review");
-  expect(sendSms).toHaveBeenCalledTimes(1);
-  expect(sendSms).toHaveBeenCalledWith(
-    expect.objectContaining({
-      to: OWNER,
-      ownerAlert: true,
-      body: expect.stringContaining("Amount: $1,250.50"),
-    }),
-  );
-  const body = vi.mocked(sendSms).mock.calls[0][0].body;
-  expect(body).toContain("From: Jane Doe");
-  expect(body).toContain("Date: 2026-11-27");
-  expect(body).toContain(TRANSACTION);
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  expect(db.tables.crm_bank_credits[0].match_status).toBe("unmatched");
+  expect(sendSms).not.toHaveBeenCalled();
   const replay = await POST(signedRequest(transaction("create", "evt-none", { ...deposit, status: "sent", postedAt: POSTED_AT })));
   expect(await replay.json()).toMatchObject({ duplicate: true });
-  expect(sendSms).toHaveBeenCalledTimes(1);
+  expect(sendSms).not.toHaveBeenCalled();
 });
 
-it("does not post a payment when several quotes match the amount and the name", async () => {
+it("does not write a payment when several quotes could match", async () => {
   const db = memoryDb([
     quote(JANE, "Jane Doe", 1250.5),
     quote("dddddddd-4444-4444-8444-444444444444", "Jane Doe", 1250.5, { job_id: "99999999-7777-4777-8777-777777777777" }),
@@ -335,10 +334,10 @@ it("does not post a payment when several quotes match the amount and the name", 
   vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
   const response = await POST(signedRequest(transaction("create", "evt-many", { ...deposit, status: "cleared", postedAt: POSTED_AT })));
   expect(response.status).toBe(200);
-  expect(db.paymentInserts).toEqual([]);
-  expect(db.tables.crm_bank_credits[0].match_status).toBe("needs_review");
-  expect(vi.mocked(sendSms).mock.calls[0][0].body).toContain("2 open quotes");
-  expect(vi.mocked(sendSms).mock.calls.every((call) => call[0].to === OWNER && call[0].ownerAlert === true)).toBe(true);
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  expect(db.tables.crm_bank_credits[0].match_status).toBe("unmatched");
+  expect(sendSms).not.toHaveBeenCalled();
 });
 
 it("ignores debits and non-check credits", async () => {
@@ -360,118 +359,148 @@ it("ignores debits and non-check credits", async () => {
   expect(sendSms).not.toHaveBeenCalled();
 });
 
-it("marks a matched deposit reversed and leaves the payment row alone", async () => {
+it("records a failed check without creating or updating a payment", async () => {
   const db = memoryDb([quote(JANE, "Jane Doe", 1250.5)]);
   vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
   expect((await POST(signedRequest(transaction("create", "evt-pay", { ...deposit, status: "sent", postedAt: POSTED_AT })))).status).toBe(200);
-  const payment = { ...db.paymentInserts[0] };
   const reversed = await POST(signedRequest(transaction("update", "evt-return", { status: "failed" })));
   expect(reversed.status).toBe(200);
-  expect(db.tables.crm_bank_credits[0]).toMatchObject({
-    match_status: "reversed",
-    status: "failed",
-    matched_payment_id: payment.id,
-    matched_quote_id: JANE,
-  });
-  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([expect.objectContaining(payment)]);
-  expect(db.paymentMutations).toEqual(["insert"]);
-  expect(sendSms).toHaveBeenCalledTimes(1);
-  const body = vi.mocked(sendSms).mock.calls[0][0].body;
-  expect(body).toContain("Amount: $1,250.50");
-  expect(body).toContain("From: Jane Doe");
-  expect(body).toContain("Date: 2026-11-27");
-  expect(body).toContain("failed");
+  expect(db.tables.crm_bank_credits[0]).toMatchObject({ status: "failed", match_status: "unmatched" });
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
   const replay = await POST(signedRequest(transaction("update", "evt-return", { status: "failed" })));
   expect(await replay.json()).toMatchObject({ duplicate: true });
-  expect(sendSms).toHaveBeenCalledTimes(1);
-  expect(db.paymentMutations).toEqual(["insert"]);
-});
-
-it("retries the owner text without posting a second payment", async () => {
-  const db = memoryDb();
-  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
-  vi.mocked(sendSms).mockResolvedValueOnce({ sent: false, error: "down" }).mockResolvedValueOnce({ sent: true, sid: "SMfixture" });
-  const event = transaction("create", "evt-retry", { ...deposit, status: "sent", postedAt: POSTED_AT });
-  expect((await POST(signedRequest(event))).status).toBe(503);
-  expect(db.tables.crm_bank_credits[0].match_status).toBe("needs_review");
-  expect((await POST(signedRequest(event))).status).toBe(200);
-  expect(db.paymentInserts).toEqual([]);
-  expect(sendSms).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(sendSms).mock.calls.every((call) => call[0].to === OWNER && call[0].ownerAlert === true)).toBe(true);
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
 });
 
 function reviewDeposit() {
   return transaction("create", "evt-flag", { ...deposit, status: "sent", postedAt: POSTED_AT, counterpartyName: "805-555-0999" });
 }
 
-it("keeps today's sender and makes no 805 Twilio call when the flag is off", async () => {
+it("does not text the owner or staff even when the 805 Twilio flag is on", async () => {
   const db = memoryDb();
   vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
-  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "false");
+  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "true");
+  vi.stubEnv("STAFF_TEXT_ALERTS_ENABLED", "true");
   vi.stubEnv("TWILIO_805_ACCOUNT_SID", ACCOUNT_805);
   vi.stubEnv("TWILIO_805_AUTH_TOKEN", TOKEN_805);
   vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", SERVICE_805);
   vi.stubEnv("TWILIO_805_FROM_PHONE", FROM_805);
   vi.stubEnv("JESSICA_805_SALES_SMS_NUMBER", STAFF);
-  const fetchMock = vi.fn();
-  vi.stubGlobal("fetch", fetchMock);
-  const response = await POST(signedRequest(reviewDeposit()));
-  expect(response.status).toBe(200);
-  expect(fetchMock).not.toHaveBeenCalled();
-  expect(sendSms).toHaveBeenCalledTimes(1);
-  expect(sendSms).toHaveBeenCalledWith(expect.objectContaining({ to: OWNER, ownerAlert: true }));
-  expect(vi.mocked(sendSms).mock.calls[0][0].to).not.toBe(STAFF);
-});
-
-it("sends the owner text through TWILIO_805 when the flag is on", async () => {
-  const db = memoryDb();
-  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
-  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "true");
-  vi.stubEnv("TWILIO_805_ACCOUNT_SID", ACCOUNT_805);
-  vi.stubEnv("TWILIO_805_AUTH_TOKEN", TOKEN_805);
-  vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", SERVICE_805);
-  vi.stubEnv("TWILIO_805_FROM_PHONE", FROM_805);
-  vi.stubEnv("JESSICA_805_SALES_SMS_NUMBER", STAFF);
-  vi.stubEnv("TWILIO_ACCOUNT_SID", `AC${"2".repeat(32)}`);
-  vi.stubEnv("MTS_TWILIO_ACCOUNT_SID", `AC${"9".repeat(32)}`);
-  const fetchMock = vi.fn().mockResolvedValue(Response.json({ sid: "SM805" }));
-  vi.stubGlobal("fetch", fetchMock);
-  const response = await POST(signedRequest(reviewDeposit()));
-  expect(response.status).toBe(200);
-  expect(sendSms).not.toHaveBeenCalled();
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  const form = new URLSearchParams(fetchMock.mock.calls[0][1].body);
-  expect(String(fetchMock.mock.calls[0][0])).toContain(`/Accounts/${ACCOUNT_805}/`);
-  expect(String(fetchMock.mock.calls[0][0])).not.toContain(`AC${"2".repeat(32)}`);
-  expect(String(fetchMock.mock.calls[0][0])).not.toContain(`AC${"9".repeat(32)}`);
-  expect(form.get("To")).toBe(OWNER);
-  expect(form.get("To")).not.toBe("+18055550999");
-  expect(form.get("To")).not.toBe(STAFF);
-  expect(form.get("From")).toBe(FROM_805);
-  expect(form.get("MessagingServiceSid")).toBe(SERVICE_805);
-  expect(db.tables.crm_bank_credits[0].owner_alerted_for).toBe("needs_review");
-});
-
-it("logs and does not call Twilio when the flag is on and 805 config is missing", async () => {
-  const db = memoryDb();
-  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
-  vi.stubEnv("MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED", "true");
-  vi.stubEnv("TWILIO_805_ACCOUNT_SID", "");
-  vi.stubEnv("TWILIO_805_AUTH_TOKEN", "");
-  vi.stubEnv("TWILIO_805_MESSAGING_SERVICE_SID", "");
-  vi.stubEnv("TWILIO_805_FROM_PHONE", "");
+  vi.stubEnv("MIKE_805_SALES_SMS_NUMBER", OWNER);
   vi.stubEnv("TWILIO_ACCOUNT_SID", `AC${"2".repeat(32)}`);
   vi.stubEnv("TWILIO_AUTH_TOKEN", "shared-token");
+  vi.stubEnv("MTS_TWILIO_ACCOUNT_SID", `AC${"9".repeat(32)}`);
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const response = await POST(signedRequest(reviewDeposit()));
-  expect(response.status).toBe(503);
-  expect(await response.text()).toBe("Owner alert was not sent. Retry required.");
+  expect(response.status).toBe(200);
   expect(fetchMock).not.toHaveBeenCalled();
   expect(sendSms).not.toHaveBeenCalled();
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  const route = readFileSync("src/app/api/webhooks/mercury/route.ts", "utf8");
+  const deposits = readFileSync("src/lib/crm/mercury-deposits.ts", "utf8");
+  expect(`${route}\n${deposits}`).not.toMatch(/insertReceivedPayment|sendMercuryOwnerAlertSms|sendSms|STAFF_TEXT_ALERTS_ENABLED/);
+});
+
+function wakeDeposit(status: string) {
+  return transaction("update", `evt-${status}`, {
+    ...deposit,
+    status,
+    postedAt: POSTED_AT,
+    accountNumber: ACCOUNT_NUMBER,
+    checkNumber: "1008",
+  });
+}
+
+it.each(["sent", "cleared", "failed", "reversed"])("wakes the banker for a %s check without a payment write", async (status) => {
+  const db = memoryDb([quote(JANE, "Jane Doe", 1250.5)]);
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_BANKER_WAKE_URL", WAKE_URL);
+  vi.stubEnv("MERCURY_BANKER_WAKE_SECRET", WAKE_SECRET);
+  const fetchMock = vi.fn().mockResolvedValue(new Response("ok", { status: 202 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const response = await POST(signedRequest(wakeDeposit(status)));
+  expect(response.status).toBe(200);
+  expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
+  expect(String(url)).toBe(WAKE_URL);
+  expect(init.method).toBe("POST");
+  const headers = new Headers(init.headers);
+  const signature = headers.get("x-805-banker-signature") || "";
+  const timestamp = signature.match(/^t=(\d+),v1=([a-f0-9]{64})$/);
+  expect(timestamp).not.toBeNull();
+  const raw = String(init.body);
+  const digest = createHmac("sha256", WAKE_SECRET).update(`${timestamp?.[1]}.${raw}`).digest("hex");
+  expect(timestamp?.[2]).toBe(digest);
+  expect(JSON.parse(raw)).toEqual({
+    eventType: "transaction.updated",
+    transactionId: TRANSACTION,
+    status,
+    amount: 1250.5,
+    accountLast4: "9012",
+    checkNumber: "1008",
+    counterpartyName: "Jane Doe",
+  });
+  expect(raw).not.toContain(ACCOUNT_NUMBER);
+  expect(raw).not.toContain(WAKE_SECRET);
+  expect(raw).not.toContain(SECRET);
+  expect(raw).not.toContain("acct-fixture");
+});
+
+it("skips the wake when the URL or secret is unset and still returns 200", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const sent = await POST(signedRequest(wakeDeposit("sent")));
+  expect(sent.status).toBe(200);
+  expect(fetchMock).not.toHaveBeenCalled();
+  vi.stubEnv("MERCURY_BANKER_WAKE_URL", WAKE_URL);
+  const secretMissing = await POST(signedRequest(transaction("create", "evt-no-secret", { ...deposit, status: "sent", postedAt: POSTED_AT })));
+  expect(secretMissing.status).toBe(200);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
+});
+
+it("keeps a 200 when the banker wake fails after the credit is saved", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_BANKER_WAKE_URL", WAKE_URL);
+  vi.stubEnv("MERCURY_BANKER_WAKE_SECRET", WAKE_SECRET);
+  const fetchMock = vi.fn().mockRejectedValue(new Error("down"));
+  vi.stubGlobal("fetch", fetchMock);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(signedRequest(wakeDeposit("sent")));
+  expect(response.status).toBe(200);
+  expect(db.tables.crm_bank_credits).toHaveLength(1);
+  expect(db.tables.crm_mercury_events[0].processed_at).toEqual(expect.any(String));
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
   const logged = error.mock.calls.flat().join(" ");
-  expect(logged).toContain("805 Twilio configuration is incomplete.");
-  expect(logged).not.toContain("shared-token");
-  expect(db.tables.crm_bank_credits[0].owner_alerted_for).toBeNull();
+  expect(logged).toContain("Mercury banker wake failed.");
+  expect(logged).not.toContain(WAKE_SECRET);
+  expect(logged).not.toContain(SECRET);
+  expect(logged).not.toContain(ACCOUNT_NUMBER);
+});
+
+it("does not wake for a pending check", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  vi.stubEnv("MERCURY_BANKER_WAKE_URL", WAKE_URL);
+  vi.stubEnv("MERCURY_BANKER_WAKE_SECRET", WAKE_SECRET);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  expect((await POST(signedRequest(transaction("create", "evt-pending-wake", deposit)))).status).toBe(200);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(db.tables.crm_bank_credits).toHaveLength(1);
+  expect(db.paymentMutations).toEqual([]);
+  expect(sendSms).not.toHaveBeenCalled();
 });
