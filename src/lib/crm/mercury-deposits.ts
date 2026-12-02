@@ -1,31 +1,21 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  CHECK_DEPOSIT_KIND,
-  confidentNameMatch,
   exactCents,
   isPlainObject,
-  isPostedCheckStatus,
-  isReversalStatus,
-  mercuryDepositNotes,
-  mercuryPaymentRequestId,
   mergeJsonPatch,
-  paidOn,
   type MercuryTransactionEvent,
 } from "@/lib/finance/mercury";
-import { sendMercuryOwnerAlertSms } from "@/lib/crm/mercury-owner-alert-sms";
-import { insertReceivedPayment } from "@/lib/crm/received-payment";
+import { bankerWakeFromTransaction, type BankerWakePayload } from "@/lib/finance/mercury-banker-wake";
 
-const CLOSED_QUOTE_STATUSES = new Set(["archived", "lost"]);
-const QUOTE_PAGE = 1000;
 const LEASE_MS = 120_000;
 const MATCH_STATUSES = new Set(["unmatched", "matched", "needs_review", "reversed"]);
 const ALERT_STATUSES = new Set(["needs_review", "reversed"]);
 
-type MatchStatus = "unmatched" | "matched" | "needs_review" | "reversed";
-
 export type MercuryApplyResult =
-  | { ok: true; duplicate?: boolean }
+  | { ok: true; duplicate?: boolean; wake: BankerWakePayload | null }
   | { ok: false; status: 503; message: string };
+
+type MatchStatus = "unmatched" | "matched" | "needs_review" | "reversed";
 
 type CreditRow = {
   id?: string;
@@ -37,27 +27,6 @@ type CreditRow = {
   matched_at?: unknown;
   owner_alerted_for?: unknown;
 };
-
-type QuoteCandidate = {
-  id: string;
-  job_id: string;
-  customer_name: string | null;
-  customer_printed_name: string | null;
-};
-
-/**
- * Owner text, not a customer text. The destination is MIKE_805_SALES_SMS_NUMBER.
- * MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED must be exactly "true" to use
- * TWILIO_805_*. Otherwise this stays on today's owner-alert sender.
- * Overdue alerts are a separate internal email and are not used here.
- */
-async function alertOwner(body: string): Promise<boolean> {
-  try {
-    return await sendMercuryOwnerAlertSms(body);
-  } catch {
-    return false;
-  }
-}
 
 function text(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -71,107 +40,6 @@ function matchStatus(value: unknown): MatchStatus {
 
 function alertStatus(value: unknown): "needs_review" | "reversed" | null {
   return typeof value === "string" && ALERT_STATUSES.has(value) ? (value as "needs_review" | "reversed") : null;
-}
-
-function clean(value: string | null, max = 100): string {
-  return (value || "Not recorded").replace(/[\r\n\t]+/g, " ").trim().slice(0, max) || "Not recorded";
-}
-
-function money(cents: number): string {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
-}
-
-function reviewBody(input: {
-  amountCents: number;
-  counterparty: string | null;
-  date: string | null;
-  transactionId: string;
-  candidateCount: number;
-  postingFailed: boolean;
-}): string {
-  const reason = input.postingFailed
-    ? "A matching quote was found, but the check payment was not saved."
-    : input.candidateCount === 0
-      ? "No open quote had this amount and a matching customer name."
-      : `${input.candidateCount} open quotes matched this amount and customer name.`;
-  return [
-    "805 Shutters: Mercury check deposit needs a match.",
-    `Amount: ${money(input.amountCents)}`,
-    `From: ${clean(input.counterparty)}`,
-    `Date: ${input.date || "Not recorded"}`,
-    `Mercury transaction: ${input.transactionId}`,
-    reason,
-    "Match this deposit in the CRM.",
-  ].join("\n");
-}
-
-function reversalBody(input: {
-  amountCents: number;
-  counterparty: string | null;
-  date: string | null;
-  transactionId: string;
-  status: string | null;
-}): string {
-  return [
-    "805 Shutters: a matched Mercury check deposit came back.",
-    `Amount: ${money(input.amountCents)}`,
-    `From: ${clean(input.counterparty)}`,
-    `Date: ${input.date || "Not recorded"}`,
-    `Status: ${clean(input.status, 40)}`,
-    `Mercury transaction: ${input.transactionId}`,
-    "The check payment row was left as it is. Review it in the CRM.",
-  ].join("\n");
-}
-
-function balanceDueCents(meta: unknown): number | null {
-  if (!isPlainObject(meta) || !isPlainObject(meta.payment_progress)) return null;
-  return exactCents(meta.payment_progress.balanceDue);
-}
-
-function quoteIsOpen(status: unknown, meta: unknown): boolean {
-  if (typeof status !== "string" || CLOSED_QUOTE_STATUSES.has(status)) return false;
-  if (!isPlainObject(meta)) return true;
-  return !meta.deleted_at && !meta.bookkeeping_deleted_at;
-}
-
-function namesMatch(quote: QuoteCandidate, counterparty: string): boolean {
-  return [quote.customer_name, quote.customer_printed_name].some(
-    (name) => typeof name === "string" && confidentNameMatch(name, counterparty),
-  );
-}
-
-async function findCandidates(
-  db: SupabaseClient,
-  amountCents: number,
-  counterparty: string | null,
-): Promise<QuoteCandidate[]> {
-  if (!counterparty) return [];
-  const candidates: QuoteCandidate[] = [];
-  for (let from = 0; ; from += QUOTE_PAGE) {
-    const page = await db
-      .from("crm_quotes")
-      .select("id,job_id,customer_name,customer_printed_name,status,meta")
-      .not("status", "in", "(archived,lost)")
-      .range(from, from + QUOTE_PAGE - 1);
-    if (page.error) throw new Error("Quote lookup failed.");
-    const rows = Array.isArray(page.data) ? page.data : [];
-    for (const row of rows) {
-      if (!isPlainObject(row) || !quoteIsOpen(row.status, row.meta)) continue;
-      if (balanceDueCents(row.meta) !== amountCents) continue;
-      const id = text(row.id);
-      const jobId = text(row.job_id);
-      if (!id || !jobId) continue;
-      const candidate = {
-        id,
-        job_id: jobId,
-        customer_name: text(row.customer_name),
-        customer_printed_name: text(row.customer_printed_name),
-      };
-      if (namesMatch(candidate, counterparty)) candidates.push(candidate);
-    }
-    if (rows.length < QUOTE_PAGE) break;
-  }
-  return candidates;
 }
 
 async function loadEvent(db: SupabaseClient, id: string) {
@@ -236,67 +104,24 @@ async function loadCredit(db: SupabaseClient, transactionId: string): Promise<Cr
   return isPlainObject(result.data) ? (result.data as CreditRow) : null;
 }
 
-async function applyDeposit(db: SupabaseClient, event: MercuryTransactionEvent): Promise<"ok" | "alert_failed"> {
+/**
+ * Persist the Mercury event and bank credit. This does not insert or update
+ * crm_quote_bookkeeping_payments and does not send owner or staff texts.
+ * CRM Writer records the check through email intake.
+ */
+async function applyDeposit(db: SupabaseClient, event: MercuryTransactionEvent): Promise<BankerWakePayload | null> {
   const existing = await loadCredit(db, event.resourceId);
   const raw = mergeJsonPatch(existing?.raw, event.mergePatch);
   const patchCents = exactCents(raw.amount);
   const storedCents = exactCents(existing?.amount);
   const creditCents = patchCents !== null && patchCents > 0 ? patchCents : storedCents;
-  if (creditCents === null || creditCents <= 0) return "ok";
+  if (creditCents === null || creditCents <= 0) return null;
 
   const status = text(raw.status)?.toLowerCase() ?? null;
   const kind = text(raw.kind);
   const counterparty = text(raw.counterpartyName);
   const postedAt = text(raw.postedAt);
   const createdAt = text(raw.createdAt);
-  const paidDate = paidOn(postedAt);
-  let statusName = matchStatus(existing?.match_status);
-  let matchedQuoteId = text(existing?.matched_quote_id);
-  let matchedPaymentId = text(existing?.matched_payment_id);
-  let matchedAt = text(existing?.matched_at);
-  const ownerAlertedFor = alertStatus(existing?.owner_alerted_for);
-  let candidateCount = 0;
-  let postingFailed = false;
-
-  if (isReversalStatus(status) && (statusName === "matched" || statusName === "needs_review")) {
-    statusName = "reversed";
-  } else if (statusName !== "matched" && statusName !== "reversed" && statusName !== "needs_review" && kind === CHECK_DEPOSIT_KIND && isPostedCheckStatus(status)) {
-    const candidates = await findCandidates(db, creditCents, counterparty);
-    candidateCount = candidates.length;
-    const candidate = candidates.length === 1 ? candidates[0] : null;
-    if (candidate && paidDate) {
-      const requestId = mercuryPaymentRequestId(event.resourceId);
-      try {
-        await insertReceivedPayment(
-          db,
-          {
-            quote_id: candidate.id,
-            job_id: candidate.job_id,
-            payment_label: "Check deposit",
-            payment_type: "check",
-            amount: creditCents / 100,
-            paid_at: paidDate,
-            notes: mercuryDepositNotes(event.resourceId),
-            source: "manual",
-            external_source: "mercury",
-            external_id: event.resourceId,
-            meta: { mercury_transaction_id: event.resourceId, createdBy: "mercury-webhook" },
-          },
-          requestId,
-        );
-        statusName = "matched";
-        matchedQuoteId = candidate.id;
-        matchedPaymentId = requestId;
-        matchedAt = matchedAt || new Date().toISOString();
-      } catch {
-        postingFailed = true;
-        statusName = "needs_review";
-      }
-    } else {
-      statusName = "needs_review";
-    }
-  }
-
   const saved = await db.from("crm_bank_credits").upsert(
     {
       ...(existing?.id ? { id: existing.id } : {}),
@@ -310,45 +135,17 @@ async function applyDeposit(db: SupabaseClient, event: MercuryTransactionEvent):
       kind,
       last_event_id: event.id,
       raw,
-      match_status: statusName,
-      matched_quote_id: matchedQuoteId,
-      matched_payment_id: matchedPaymentId,
-      matched_at: matchedAt,
-      owner_alerted_for: ownerAlertedFor,
+      match_status: matchStatus(existing?.match_status),
+      matched_quote_id: text(existing?.matched_quote_id),
+      matched_payment_id: text(existing?.matched_payment_id),
+      matched_at: text(existing?.matched_at),
+      owner_alerted_for: alertStatus(existing?.owner_alerted_for),
       updated_at: new Date().toISOString(),
     },
     { onConflict: "mercury_transaction_id" },
   );
   if (saved.error) throw new Error("Bank credit could not be saved.");
-
-  if ((statusName === "needs_review" || statusName === "reversed") && ownerAlertedFor !== statusName) {
-    const body =
-      statusName === "reversed"
-        ? reversalBody({
-            amountCents: creditCents,
-            counterparty,
-            date: paidDate || paidOn(createdAt),
-            transactionId: event.resourceId,
-            status,
-          })
-        : reviewBody({
-            amountCents: creditCents,
-            counterparty,
-            date: paidDate || paidOn(createdAt),
-            transactionId: event.resourceId,
-            candidateCount,
-            postingFailed,
-          });
-    const sent = await alertOwner(body);
-    if (!sent) return "alert_failed";
-    const noted = await db
-      .from("crm_bank_credits")
-      .update({ owner_alerted_for: statusName })
-      .eq("mercury_transaction_id", event.resourceId)
-      .select("id");
-    if (noted.error) throw new Error("Owner alert could not be recorded.");
-  }
-  return "ok";
+  return bankerWakeFromTransaction(event, raw);
 }
 
 export async function applyMercuryDepositEvent(
@@ -358,16 +155,12 @@ export async function applyMercuryDepositEvent(
   let owned = false;
   try {
     const claim = await claimEvent(db, event);
-    if (claim === "duplicate") return { ok: true, duplicate: true };
+    if (claim === "duplicate") return { ok: true, duplicate: true, wake: null };
     if (claim === "busy") return { ok: false, status: 503, message: "Retry required." };
     owned = true;
-    const outcome = await applyDeposit(db, event);
-    if (outcome === "alert_failed") {
-      await releaseLease(db, event.id);
-      return { ok: false, status: 503, message: "Owner alert was not sent. Retry required." };
-    }
+    const wake = await applyDeposit(db, event);
     await markProcessed(db, event.id);
-    return { ok: true };
+    return { ok: true, wake };
   } catch {
     if (owned) await releaseLease(db, event.id).catch(() => undefined);
     console.error("Mercury deposit event needs retry.");

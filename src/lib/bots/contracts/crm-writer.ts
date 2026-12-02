@@ -6,7 +6,7 @@ import { issue, uuidSchema } from "./common";
 /**
  * POST /api/crm/email-intake/ body. Validation stays in `parseEmailIntakeBody`
  * and the financial parsers it calls. Unknown keys on the eight operational
- * types are ignored by that parser. INSTALL_INVOICE and PAYMENT reject them.
+ * types are ignored by that parser. INSTALL_INVOICE, PAYMENT, and PAYMENT_VOID reject them.
  */
 export const crmWriterRequestSchema: z.ZodType<EmailIntakeInput> = z.unknown().superRefine((value, ctx) => {
   const parsed = parseEmailIntakeBody(value);
@@ -28,7 +28,7 @@ const operationalTypes = [
   "CONTRACT_COPY",
   "MEASURE_DOC",
   "CUSTOMER_EMAIL",
-] as const satisfies readonly Exclude<EmailIntakeType, "INSTALL_INVOICE" | "PAYMENT">[];
+] as const satisfies readonly Exclude<EmailIntakeType, "INSTALL_INVOICE" | "PAYMENT" | "PAYMENT_VOID">[];
 
 export const CRM_WRITER_OPERATIONAL_TYPES = operationalTypes;
 
@@ -74,12 +74,31 @@ export const crmWriterPaymentResponseSchema = z.strictObject({
     reference: z.string().min(1),
     amount: z.number().positive(),
     paid_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    external_source: z.enum(["stripe", "square", "zelle"]),
+    external_source: z.enum(["stripe", "square", "zelle", "mercury"]),
     external_id: z.string().min(1),
   }),
 });
 
 export type CrmWriterPaymentResponse = z.infer<typeof crmWriterPaymentResponseSchema>;
+
+/** `voidPayment` plus `message_id` and `applied`. The ledger row stays, with amount 0. */
+export const crmWriterPaymentVoidResponseSchema = z.strictObject({
+  type: z.literal("PAYMENT_VOID"),
+  dry_run: z.boolean(),
+  reused: z.boolean(),
+  applied: z.boolean(),
+  message_id: z.string().min(1),
+  quote_id: uuidSchema,
+  job_id: uuidSchema,
+  job_number: z.string().nullable(),
+  payment: z.strictObject({
+    id: uuidSchema,
+    amount: z.literal(0),
+    payment_label: z.string().min(1),
+  }),
+});
+
+export type CrmWriterPaymentVoidResponse = z.infer<typeof crmWriterPaymentVoidResponseSchema>;
 
 /** `recordInstallationInvoice` result plus `message_id` and `applied`. */
 export const crmWriterInvoiceResponseSchema = z.strictObject({
@@ -105,13 +124,14 @@ export type CrmWriterInvoiceResponse = z.infer<typeof crmWriterInvoiceResponseSc
 export const crmWriterResponseSchema = z.union([
   crmWriterOperationalResponseSchema,
   crmWriterPaymentResponseSchema,
+  crmWriterPaymentVoidResponseSchema,
   crmWriterInvoiceResponseSchema,
 ]);
 
 export type CrmWriterResponse = z.infer<typeof crmWriterResponseSchema>;
 
-/** The operational list plus the two financial types is the live intake list. */
+/** The operational list plus the financial types is the live intake list. */
 export function crmWriterTypesCoverIntake(): boolean {
-  const covered = new Set<string>([...operationalTypes, "INSTALL_INVOICE", "PAYMENT"]);
+  const covered = new Set<string>([...operationalTypes, "INSTALL_INVOICE", "PAYMENT", "PAYMENT_VOID"]);
   return EMAIL_INTAKE_TYPES.every((type) => covered.has(type)) && covered.size === EMAIL_INTAKE_TYPES.length;
 }

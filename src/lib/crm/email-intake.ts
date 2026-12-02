@@ -9,8 +9,8 @@ import { crmJobStatuses, type CrmJobStatus, type CrmQuoteStatus } from "@/lib/cr
 import { CrmAuthError } from "@/lib/crm/auth";
 import { IntakeError } from "@/lib/crm/email-intake/errors";
 import { recordInstallationInvoice } from "@/lib/crm/email-intake/install-invoice";
-import { recordPayment } from "@/lib/crm/email-intake/payment";
-import { parseInstallInvoice, parsePayment } from "@/lib/crm/email-intake/schema";
+import { recordPayment, voidPayment } from "@/lib/crm/email-intake/payment";
+import { parseInstallInvoice, parsePayment, parsePaymentVoid } from "@/lib/crm/email-intake/schema";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 
 export const EMAIL_INTAKE_TYPES = [
@@ -24,6 +24,7 @@ export const EMAIL_INTAKE_TYPES = [
   "CUSTOMER_EMAIL",
   "INSTALL_INVOICE",
   "PAYMENT",
+  "PAYMENT_VOID",
 ] as const;
 
 export type EmailIntakeType = (typeof EMAIL_INTAKE_TYPES)[number];
@@ -135,7 +136,7 @@ export type EmailIntakeDeps = {
   now: () => Date;
   env: Env;
   store: EmailIntakeStore | null;
-  /** Service-role client used by INSTALL_INVOICE and PAYMENT. Other types do not read it. */
+  /** Service-role client used by INSTALL_INVOICE, PAYMENT, and PAYMENT_VOID. Other types do not read it. */
   client?: SupabaseClient | null;
 };
 
@@ -163,6 +164,7 @@ export type EmailIntakeInput = {
   idempotencyKey: string | null;
   invoice: Record<string, unknown> | null;
   payment: Record<string, unknown> | null;
+  paymentVoid: { paymentId: string; reason: string } | null;
 };
 
 type Outcome = {
@@ -324,14 +326,18 @@ export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailInt
     if (!threadId) return { ok: false, error: "thread_id is required." };
     if (!summary) return { ok: false, error: "summary is required." };
   }
-  const financial = type === "INSTALL_INVOICE" || type === "PAYMENT";
+  const financial = type === "INSTALL_INVOICE" || type === "PAYMENT" || type === "PAYMENT_VOID";
   if (financial && !jobNumber && !quoteId) {
     return { ok: false, status: 422, error: "job_number or quote_id is required." };
   }
-  if (type === "INSTALL_INVOICE" || type === "PAYMENT") {
+  let paymentVoid: { paymentId: string; reason: string } | null = null;
+  if (type === "INSTALL_INVOICE" || type === "PAYMENT" || type === "PAYMENT_VOID") {
     try {
       if (type === "INSTALL_INVOICE") parseInstallInvoice(body);
-      else parsePayment(body);
+      else if (type === "PAYMENT_VOID") {
+        const parsed = parsePaymentVoid(body);
+        paymentVoid = { paymentId: parsed.paymentId, reason: parsed.reason };
+      } else parsePayment(body);
     } catch (error) {
       const message = error instanceof IntakeError ? error.message : "Email intake payload is invalid.";
       return { ok: false, status: 422, error: message };
@@ -356,6 +362,7 @@ export function parseEmailIntakeBody(body: unknown): { ok: true; value: EmailInt
       idempotencyKey: text(record.idempotency_key, 200),
       invoice: type === "INSTALL_INVOICE" && record.invoice && typeof record.invoice === "object" ? record.invoice as Record<string, unknown> : null,
       payment: type === "PAYMENT" && record.payment && typeof record.payment === "object" ? record.payment as Record<string, unknown> : null,
+      paymentVoid,
     },
   };
 }
@@ -828,7 +835,9 @@ async function finishFinancialIntake(
   try {
     const recorded = input.type === "INSTALL_INVOICE"
       ? await recordInstallationInvoice(deps.client, payload, target)
-      : await recordPayment(deps.client, payload, target);
+      : input.type === "PAYMENT_VOID"
+        ? await voidPayment(deps.client, payload, target)
+        : await recordPayment(deps.client, payload, target);
     const body = {
       ...recorded,
       message_id: input.messageId,
@@ -881,7 +890,7 @@ export async function handleEmailIntake(request: NextRequest, deps: EmailIntakeD
   }
   const parsed = parseEmailIntakeBody(payload);
   const rawType = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as { type?: unknown }).type : null;
-  const financialRequest = rawType === "INSTALL_INVOICE" || rawType === "PAYMENT";
+  const financialRequest = rawType === "INSTALL_INVOICE" || rawType === "PAYMENT" || rawType === "PAYMENT_VOID";
   if (!parsed.ok) return jsonError(parsed.status ?? (financialRequest ? 422 : 400), parsed.error);
   const input = parsed.value;
   if (!deps.store) return jsonError(503, "Email intake log is unavailable.");
@@ -939,7 +948,7 @@ export async function handleEmailIntake(request: NextRequest, deps: EmailIntakeD
     return NextResponse.json(matchBody, { status: matchStatus });
   }
 
-  if (input.type === "INSTALL_INVOICE" || input.type === "PAYMENT") {
+  if (input.type === "INSTALL_INVOICE" || input.type === "PAYMENT" || input.type === "PAYMENT_VOID") {
     return finishFinancialIntake(deps, store, input, job, payload);
   }
 

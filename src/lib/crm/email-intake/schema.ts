@@ -56,10 +56,23 @@ export const PAYMENT_PAYMENT_FIELDS = [
   "paid_at",
   "purpose",
   "stripe_account_id",
-  "notes"
+  "notes",
+  "check_number",
+  "counterparty"
 ] as const;
 
-export const PAYMENT_PROCESSORS = ["stripe", "square", "zelle"] as const;
+export const PAYMENT_VOID_FIELDS = [
+  "type",
+  "message_id",
+  "idempotency_key",
+  "dry_run",
+  "quote_id",
+  "job_number",
+  "payment_id",
+  "reason"
+] as const;
+
+export const PAYMENT_PROCESSORS = ["stripe", "square", "zelle", "check"] as const;
 export const PAYMENT_PURPOSES = ["deposit", "balance", "progress", "full"] as const;
 
 export type PaymentProcessor = (typeof PAYMENT_PROCESSORS)[number];
@@ -102,7 +115,20 @@ export type PaymentPayload = {
     purpose: PaymentPurpose;
     stripeAccountId: string | null;
     notes: string | null;
+    checkNumber: string | null;
+    counterparty: string | null;
   };
+};
+
+export type PaymentVoidPayload = {
+  type: "PAYMENT_VOID";
+  messageId: string;
+  idempotencyKey: string;
+  dryRun: boolean;
+  quoteId: string | null;
+  jobNumber: string | null;
+  paymentId: string;
+  reason: string;
 };
 
 function record(value: unknown, label: string, allowed: readonly string[]) {
@@ -208,11 +234,14 @@ export function parsePayment(input: unknown): PaymentPayload {
   const payment = record(body.payment, "payment", PAYMENT_PAYMENT_FIELDS);
   const processor = requiredText(payment.processor, "payment.processor", 20);
   if (!(PAYMENT_PROCESSORS as readonly string[]).includes(processor)) {
-    throw new IntakeError(422, "payment.processor must be stripe, square, or zelle.");
+    throw new IntakeError(422, "payment.processor must be stripe, square, zelle, or check.");
   }
   const purpose = requiredText(payment.purpose, "payment.purpose", 20);
   if (!(PAYMENT_PURPOSES as readonly string[]).includes(purpose)) {
     throw new IntakeError(422, "payment.purpose must be deposit, balance, progress, or full.");
+  }
+  if (processor === "check" && purpose !== "deposit" && purpose !== "balance") {
+    throw new IntakeError(422, "payment.purpose for a check must be deposit or balance.");
   }
   const stripeAccountId = optionalText(payment.stripe_account_id, "payment.stripe_account_id", 80);
   if (processor === "stripe" && !stripeAccountId) {
@@ -220,6 +249,11 @@ export function parsePayment(input: unknown): PaymentPayload {
   }
   if (processor !== "stripe" && stripeAccountId) {
     throw new IntakeError(422, "payment.stripe_account_id is only used for Stripe.");
+  }
+  const checkNumber = optionalText(payment.check_number, "payment.check_number", 40);
+  const counterparty = optionalText(payment.counterparty, "payment.counterparty", 200);
+  if (processor !== "check" && (checkNumber || counterparty)) {
+    throw new IntakeError(422, "payment.check_number and payment.counterparty are only used for a check.");
   }
   return {
     type: "PAYMENT",
@@ -231,7 +265,22 @@ export function parsePayment(input: unknown): PaymentPayload {
       paidAt: businessDate(payment.paid_at, "payment.paid_at"),
       purpose: purpose as PaymentPurpose,
       stripeAccountId,
-      notes: optionalText(payment.notes, "payment.notes", 2000)
+      notes: optionalText(payment.notes, "payment.notes", 2000),
+      checkNumber,
+      counterparty
     }
+  };
+}
+
+export function parsePaymentVoid(input: unknown): PaymentVoidPayload {
+  const body = record(input, "PAYMENT_VOID", PAYMENT_VOID_FIELDS);
+  if (body.type !== "PAYMENT_VOID") throw new IntakeError(422, "type must be PAYMENT_VOID.");
+  const paymentId = requiredText(body.payment_id, "payment_id", 80);
+  if (!UUID.test(paymentId)) throw new IntakeError(422, "payment_id must be a UUID.");
+  return {
+    type: "PAYMENT_VOID",
+    ...envelope(body),
+    paymentId: paymentId.toLowerCase(),
+    reason: requiredText(body.reason, "reason", 500)
   };
 }

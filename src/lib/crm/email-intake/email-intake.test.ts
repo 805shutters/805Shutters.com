@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { sendSms } from "@/lib/notify/twilio";
+
+vi.mock("@/lib/notify/twilio", () => ({ sendSms: vi.fn() }));
 import { NextRequest } from "next/server";
 import { handleEmailIntake, quoteMatchesJobNumber, type EmailIntakeStore, type IntakeJob } from "@/lib/crm/email-intake";
 import { applyInstallationInvoiceCostOnly } from "@/lib/crm/installation-invoices";
@@ -379,6 +382,71 @@ describe("PAYMENT", () => {
     expect(db.writes).toEqual([]);
   });
 
+  it("records a Mercury check once and stores the check number in notes", async () => {
+    const db = memory();
+    const body = payment({ message_id: "check-1" }, {
+      processor: "check",
+      reference: "txn-mercury-1",
+      purpose: "deposit",
+      amount: 500,
+      paid_at: "2026-11-27",
+      stripe_account_id: undefined,
+      check_number: "1008",
+      counterparty: "Jane Doe"
+    });
+    const saved = await dispatchEmailIntake(db as never, body);
+    expect(saved).toMatchObject({
+      status: 200,
+      body: {
+        reused: false,
+        payment: { processor: "check", external_source: "mercury", external_id: "txn-mercury-1", amount: 500 }
+      }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quote_bookkeeping_payments[0]).toMatchObject({
+      payment_type: "check",
+      payment_label: "Check deposit",
+      external_source: "mercury",
+      external_id: "txn-mercury-1",
+      amount: 500
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments[0].notes).toContain("Check number: 1008");
+    expect(db.tables.crm_quote_bookkeeping_payments[0].notes).toContain("Counterparty: Jane Doe");
+    expect(db.tables.crm_quote_bookkeeping_payments[0].meta.stripe_account_id).toBeUndefined();
+    const again = await dispatchEmailIntake(db as never, payment({ message_id: "check-2" }, {
+      processor: "check",
+      reference: "txn-mercury-1",
+      purpose: "deposit",
+      amount: 500,
+      paid_at: "2026-11-27",
+      stripe_account_id: undefined,
+      check_number: "1008",
+      counterparty: "Jane Doe"
+    }));
+    expect(again).toMatchObject({ status: 200, body: { reused: true, payment: { external_id: "txn-mercury-1" } } });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    const balance = await dispatchEmailIntake(db as never, payment({ message_id: "check-3" }, {
+      processor: "check",
+      reference: "txn-mercury-2",
+      purpose: "balance",
+      stripe_account_id: undefined,
+      check_number: "1009"
+    }));
+    expect(balance).toMatchObject({ status: 200, body: { payment: { external_source: "mercury" } } });
+    expect(db.tables.crm_quote_bookkeeping_payments[1].payment_label).toBe("Check balance");
+    expect(await dispatchEmailIntake(db as never, payment({ message_id: "check-4" }, {
+      processor: "check",
+      reference: "txn-mercury-3",
+      purpose: "progress",
+      stripe_account_id: undefined
+    }))).toMatchObject({ status: 422 });
+    expect(await dispatchEmailIntake(db as never, payment({ message_id: "check-5" }, {
+      processor: "stripe",
+      check_number: "1008"
+    }))).toMatchObject({ status: 422 });
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
   it("returns 409 when more than one quote uses the 805 job number", async () => {
     const db = memory(seed({
       crm_quotes: [quote(QUOTE, JOB, "805-1001"), quote(OTHER, OTHER_JOB, "805-1001")]
@@ -520,6 +588,120 @@ describe("email intake endpoint", () => {
     expect(same.status).toBe(200);
     expect(await same.json()).toMatchObject({ reused: true, applied: false });
     expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+  });
+
+  it("voids a recorded check through the intake route without deleting it or texting", async () => {
+    const paymentId = "88888888-8888-4888-8888-888888888888";
+    const db = memory(seed({
+      crm_quotes: [quote(QUOTE, JOB, "805-0172")],
+      crm_quote_bookkeeping_payments: [{
+        id: paymentId,
+        quote_id: QUOTE,
+        job_id: JOB,
+        amount: 500,
+        payment_type: "check",
+        payment_label: "Check deposit",
+        notes: "Check number: 1008",
+        external_source: "mercury",
+        external_id: "txn-1",
+        meta: {}
+      }]
+    }));
+    const { store } = intakeStore([intakeJob()]);
+    const deps = { now: () => new Date("2026-11-28T16:00:00.000Z"), env: { EMAIL_INTAKE_BOT_TOKEN: "intake-token" }, store, client: db as never };
+    const saved = await handleEmailIntake(intakeRequest({
+      type: "PAYMENT_VOID",
+      message_id: "void-route-1",
+      quote_id: QUOTE,
+      payment_id: paymentId,
+      reason: "Recorded without bank evidence"
+    }), deps);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      type: "PAYMENT_VOID",
+      applied: true,
+      reused: false,
+      payment: { id: paymentId, amount: 0, payment_label: "Check deposit VOIDED" }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quote_bookkeeping_payments[0].amount).toBe(0);
+    expect(db.tables.crm_quote_bookkeeping_payments[0].notes).toContain("VOIDED by 805-financial-email-intake");
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+});
+
+describe("PAYMENT_VOID", () => {
+  const paymentId = "88888888-8888-4888-8888-888888888888";
+
+  function withCheck(amount = 500) {
+    return memory(seed({
+      crm_quote_bookkeeping_payments: [{
+        id: paymentId,
+        quote_id: QUOTE,
+        job_id: JOB,
+        amount,
+        paid_at: "2026-11-27",
+        payment_type: "check",
+        payment_label: "Check deposit",
+        notes: "Check number: 1008",
+        external_source: "mercury",
+        external_id: "txn-mercury-1",
+        meta: { check_number: "1008" }
+      }]
+    }));
+  }
+
+  function voidBody(overrides: Row = {}) {
+    return {
+      type: "PAYMENT_VOID",
+      message_id: "void-1",
+      quote_id: QUOTE,
+      payment_id: paymentId,
+      reason: "Recorded without bank evidence",
+      ...overrides
+    };
+  }
+
+  it("zeros the payment, keeps the row, and records who, why, and when", async () => {
+    const db = withCheck();
+    const result = await dispatchEmailIntake(db as never, voidBody());
+    expect(result).toMatchObject({
+      status: 200,
+      body: { type: "PAYMENT_VOID", reused: false, payment: { id: paymentId, amount: 0, payment_label: "Check deposit VOIDED" } }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    const row = db.tables.crm_quote_bookkeeping_payments[0];
+    expect(row.amount).toBe(0);
+    expect(row.payment_label).toBe("Check deposit VOIDED");
+    expect(row.notes).toContain("Check number: 1008");
+    expect(row.notes).toMatch(/VOIDED by 805-financial-email-intake at .+ Reason: Recorded without bank evidence/);
+    expect(row.meta).toMatchObject({ voided_by: "805-financial-email-intake", void_reason: "Recorded without bank evidence" });
+    expect(db.tables.crm_activity_events[0]).toMatchObject({
+      action: "email_intake.payment_voided",
+      actor_email: "805-financial-email-intake",
+      after_data: { who: "805-financial-email-intake", why: "Recorded without bank evidence", amount: 0 }
+    });
+    expect(db.writes.some((write) => write.op === "delete")).toBe(false);
+    const notes = row.notes;
+    const again = await dispatchEmailIntake(db as never, voidBody({ message_id: "void-2" }));
+    expect(again).toMatchObject({ status: 200, body: { reused: true, payment: { amount: 0 } } });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quote_bookkeeping_payments[0].notes).toBe(notes);
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
+  it("previews a void and rejects a missing or foreign payment", async () => {
+    const db = withCheck();
+    const preview = await dispatchEmailIntake(db as never, voidBody({ dry_run: true }));
+    expect(preview).toMatchObject({ status: 200, body: { dry_run: true, reused: false, would_write: { payment: { amount: 0, payment_label: "Check deposit VOIDED" } } } });
+    expect(db.tables.crm_quote_bookkeeping_payments[0].amount).toBe(500);
+    expect(await dispatchEmailIntake(db as never, voidBody({ payment_id: "99999999-9999-4999-8999-999999999999" }))).toMatchObject({ status: 422 });
+    expect(await dispatchEmailIntake(db as never, voidBody({ payment_id: "not-a-uuid" }))).toMatchObject({ status: 422 });
+    const foreign = withCheck();
+    foreign.tables.crm_quote_bookkeeping_payments[0].quote_id = OTHER;
+    expect(await dispatchEmailIntake(foreign as never, voidBody())).toMatchObject({ status: 409 });
+    expect(foreign.tables.crm_quote_bookkeeping_payments[0].amount).toBe(500);
+    expect(sendSms).not.toHaveBeenCalled();
   });
 });
 

@@ -6,6 +6,7 @@ import {
   verifyMercurySignature,
 } from "@/lib/finance/mercury";
 import { applyMercuryDepositEvent } from "@/lib/crm/mercury-deposits";
+import { postMercuryBankerWake } from "@/lib/finance/mercury-banker-wake";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -42,6 +43,14 @@ export async function POST(request: NextRequest) {
   if (!db) return new NextResponse("Unavailable", { status: 503 });
   const result = await applyMercuryDepositEvent(db, read.event);
   if (!result.ok) return new NextResponse(result.message, { status: result.status });
+  if (result.wake) {
+    try {
+      await postMercuryBankerWake(result.wake);
+    } catch {
+      // The event and bank credit are already durable. A missed wake must not make Mercury retry.
+      console.error("Mercury banker wake failed.");
+    }
+  }
   logReceipt(read.event.type, read.event.resourceId);
   return NextResponse.json({ received: true, duplicate: result.duplicate === true });
 }

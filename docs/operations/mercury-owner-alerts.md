@@ -1,6 +1,6 @@
 # Mercury owner alert SMS
 
-`needs_review` and `reversed` Mercury check deposits text the owner. The webhook still authenticates `Mercury-Signature` before any of this runs. This change does not move money, create a Mercury transfer, or take a payment.
+This sender can text the owner. The Mercury webhook does not call it. A check deposit is stored as a bank credit, and CRM Writer records or voids the payment. `MERCURY_OWNER_ALERTS_TWILIO_805_ENABLED` is unchanged.
 
 ## Flag
 
@@ -24,4 +24,4 @@ The sender reads only these existing names:
 
 The sender does not read `MTS_*`, `VOICE_805_STAFF_SMS_*`, or the unprefixed `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_PHONE`, and `TWILIO_MESSAGING_SERVICE_SID` variables. It does not fall back to them when 805 config is missing.
 
-Missing or invalid 805 config logs a fixed error with no secret, does not call Twilio, and leaves the webhook at 503 so Mercury can retry. A 5xx or dropped request is treated as uncertain and is not retried, matching today's owner-alert sender.
+Missing or invalid 805 config logs a fixed error with no secret and does not call Twilio. The webhook does not call this sender, so that config does not change the webhook status. A 5xx or dropped request from this sender is treated as uncertain and is not retried.

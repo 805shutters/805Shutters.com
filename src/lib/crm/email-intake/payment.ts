@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { EMAIL_INTAKE_ACTOR } from "./constants";
 import { IntakeError } from "./errors";
 import { resolveIntakeQuote, type ResolvedIntakeTarget } from "./match";
-import { parsePayment, type PaymentPayload, type PaymentProcessor, type PaymentPurpose } from "./schema";
+import { parsePayment, parsePaymentVoid, type PaymentPayload, type PaymentProcessor, type PaymentPurpose, type PaymentVoidPayload } from "./schema";
 
 const PAYMENT_COLUMNS =
   "id,quote_id,job_id,amount,paid_at,payment_type,payment_label,external_source,external_id,meta";
@@ -30,10 +30,12 @@ export function zelleHubExternalId(reference: string) {
 }
 
 function paymentType(processor: PaymentProcessor) {
+  if (processor === "check") return "check";
   return processor === "zelle" ? "zelle" : "credit_card";
 }
 
 function paymentLabel(processor: PaymentProcessor, purpose: PaymentPurpose) {
+  if (processor === "check") return purpose === "deposit" ? "Check deposit" : "Check balance";
   if (processor === "stripe") return purpose === "deposit" ? "Stripe deposit" : "Stripe balance";
   return purpose === "deposit" ? "Deposit" : "Balance payment";
 }
@@ -43,7 +45,18 @@ function externalIdentity(payment: PaymentPayload["payment"]) {
     return { externalSource: "stripe", externalId: `${payment.stripeAccountId}:${payment.reference}` };
   }
   if (payment.processor === "square") return { externalSource: "square", externalId: payment.reference };
+  if (payment.processor === "check") return { externalSource: "mercury", externalId: payment.reference };
   return { externalSource: "zelle", externalId: payment.reference };
+}
+
+function paymentNotes(payment: PaymentPayload["payment"]) {
+  if (payment.processor !== "check") return payment.notes;
+  const lines = [
+    payment.checkNumber ? `Check number: ${payment.checkNumber}` : null,
+    payment.counterparty ? `Counterparty: ${payment.counterparty}` : null,
+    payment.notes
+  ].filter((line): line is string => Boolean(line));
+  return lines.length ? lines.join("\n") : null;
 }
 
 function agrees(row: PaymentRow, payload: PaymentPayload, quoteId: string, jobId: string) {
@@ -109,7 +122,7 @@ function paymentRecord(payload: PaymentPayload, quoteId: string, jobId: string, 
     source: "crm_quote",
     external_source: externalSource,
     external_id: externalId,
-    notes: payload.payment.notes,
+    notes: paymentNotes(payload.payment),
     meta: {
       email_intake_message_id: payload.messageId,
       idempotency_key: payload.idempotencyKey,
@@ -121,7 +134,14 @@ function paymentRecord(payload: PaymentPayload, quoteId: string, jobId: string, 
         ? { stripe_payment_intent_id: payload.payment.reference, stripe_account_id: payload.payment.stripeAccountId }
         : {}),
       ...(payload.payment.processor === "square" ? { square_payment_id: payload.payment.reference } : {}),
-      ...(payload.payment.processor === "zelle" ? { zelle_reference: payload.payment.reference } : {})
+      ...(payload.payment.processor === "zelle" ? { zelle_reference: payload.payment.reference } : {}),
+      ...(payload.payment.processor === "check"
+        ? {
+            mercury_transaction_id: payload.payment.reference,
+            ...(payload.payment.checkNumber ? { check_number: payload.payment.checkNumber } : {}),
+            ...(payload.payment.counterparty ? { counterparty: payload.payment.counterparty } : {})
+          }
+        : {})
     }
   };
 }
@@ -228,4 +248,131 @@ export async function recordPayment(db: SupabaseClient, input: unknown, target?:
   if (inserted.error || !inserted.data) throw new IntakeError(502, "The payment could not be saved.");
   await ensureAudit(db, inserted.data.id, payload, quote.id, jobId);
   return response(payload, quote.id, jobId, quote.quote_number, inserted.data.id, false, false);
+}
+
+const VOID_COLUMNS = "id,quote_id,job_id,amount,payment_label,notes,meta";
+
+type VoidRow = {
+  id: string;
+  quote_id: string | null;
+  job_id: string | null;
+  amount: number | string | null;
+  payment_label: string | null;
+  notes: string | null;
+  meta: Record<string, unknown> | null;
+};
+
+function voidLabel(current: string | null) {
+  const label = (current || "").trim();
+  if (!label || label === "VOIDED") return "VOIDED";
+  if (label.endsWith(" VOIDED")) return label;
+  return `${label} VOIDED`;
+}
+
+function isVoided(row: VoidRow) {
+  const cents = Math.round(Number(row.amount) * 100);
+  const label = (row.payment_label || "").trim();
+  return cents === 0 && (label === "VOIDED" || label.endsWith(" VOIDED"));
+}
+
+function voidNote(existing: string | null, payload: PaymentVoidPayload, when: string) {
+  const line = `VOIDED by ${EMAIL_INTAKE_ACTOR} at ${when}. Reason: ${payload.reason}`;
+  const prior = (existing || "").trim();
+  if (prior.includes(line)) return prior;
+  return prior ? `${prior}\n${line}` : line;
+}
+
+function voidResponse(payload: PaymentVoidPayload, quoteId: string, jobId: string, jobNumber: string | null, paymentId: string, label: string, reused: boolean, extra?: Record<string, unknown>) {
+  return {
+    type: "PAYMENT_VOID" as const,
+    dry_run: payload.dryRun,
+    reused,
+    quote_id: quoteId,
+    job_id: jobId,
+    job_number: jobNumber,
+    payment: { id: paymentId, amount: 0, payment_label: label },
+    ...extra
+  };
+}
+
+async function ensureVoidAudit(db: SupabaseClient, paymentId: string, payload: PaymentVoidPayload, quoteId: string, jobId: string, when: string) {
+  const existing = (await db
+    .from("crm_activity_events")
+    .select("id")
+    .eq("entity_type", "bookkeeping_payment")
+    .eq("entity_id", paymentId)
+    .eq("action", "email_intake.payment_voided")
+    .limit(1)) as QueryResult<Array<{ id: string }>>;
+  if (existing.error) throw new IntakeError(502, "Could not read the payment audit.");
+  if (existing.data?.length) return;
+  const saved = await db.from("crm_activity_events").insert({
+    actor_email: EMAIL_INTAKE_ACTOR,
+    entity_type: "bookkeeping_payment",
+    entity_id: paymentId,
+    action: "email_intake.payment_voided",
+    after_data: {
+      quoteId,
+      jobId,
+      paymentId,
+      amount: 0,
+      who: EMAIL_INTAKE_ACTOR,
+      why: payload.reason,
+      when
+    },
+    metadata: { message_id: payload.messageId, idempotency_key: payload.idempotencyKey }
+  });
+  if (saved.error) throw new IntakeError(502, "The payment was voided but its audit event could not be recorded.");
+}
+
+/**
+ * Zero a payment that was recorded without bank evidence. The row stays.
+ * crm_receipt_payment_progress recalculates deposit and balance from the new amount.
+ */
+export async function voidPayment(db: SupabaseClient, input: unknown, target?: ResolvedIntakeTarget) {
+  const payload = parsePaymentVoid(input);
+  const quote = target
+    ? {
+        id: target.quoteId,
+        job_id: target.jobId,
+        quote_number: target.quoteNumber,
+        status: target.quoteStatus
+      }
+    : await resolveIntakeQuote(db, payload);
+  const jobId = quote.job_id as string;
+  const found = await db.from("crm_quote_bookkeeping_payments").select(VOID_COLUMNS).eq("id", payload.paymentId).limit(5);
+  if (found.error) throw new IntakeError(502, "Could not read CRM payments.");
+  const rows = (found.data || []) as VoidRow[];
+  if (rows.length > 1) throw new IntakeError(409, "This payment id is not unique.");
+  if (rows.length === 0) throw new IntakeError(422, "No payment matches this payment id.");
+  const row = rows[0];
+  if (row.quote_id !== quote.id || (row.job_id && row.job_id !== jobId)) {
+    throw new IntakeError(409, "This payment belongs to a different job.");
+  }
+  const label = voidLabel(row.payment_label);
+  if (isVoided(row)) {
+    if (!payload.dryRun) await ensureVoidAudit(db, row.id, payload, quote.id, jobId, new Date().toISOString());
+    return voidResponse(payload, quote.id, jobId, quote.quote_number, row.id, label, true);
+  }
+  const when = new Date().toISOString();
+  const notes = voidNote(row.notes, payload, when);
+  const meta = {
+    ...(row.meta && typeof row.meta === "object" ? row.meta : {}),
+    voided_by: EMAIL_INTAKE_ACTOR,
+    voided_at: when,
+    void_reason: payload.reason
+  };
+  const patch = { amount: 0, payment_label: label, notes, meta };
+  if (payload.dryRun) {
+    return voidResponse(payload, quote.id, jobId, quote.quote_number, row.id, label, false, { would_write: { payment: patch } });
+  }
+  const updated = await db.from("crm_quote_bookkeeping_payments").update(patch).eq("id", row.id).select("id") as QueryResult<Array<{ id: string }>>;
+  if (updated.error) {
+    const message = updated.error.message || "";
+    if (/reconciled|allocated/i.test(message)) throw new IntakeError(409, "This payment is reconciled and cannot be voided here.");
+    throw new IntakeError(502, "The payment could not be voided.");
+  }
+  const updatedRows = Array.isArray(updated.data) ? updated.data : [];
+  if (updatedRows.length !== 1) throw new IntakeError(409, "This payment id is not unique.");
+  await ensureVoidAudit(db, row.id, payload, quote.id, jobId, when);
+  return voidResponse(payload, quote.id, jobId, quote.quote_number, row.id, label, false);
 }

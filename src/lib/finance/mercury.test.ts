@@ -1,17 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
-import {
-  confidentNameMatch,
-  exactCents,
-  isPostedCheckStatus,
-  isReversalStatus,
-  mercuryPaymentRequestId,
-  mergeJsonPatch,
-  paidOn,
-  readMercuryEvent,
-  verifyMercurySignature,
-} from "./mercury";
+import { exactCents, mergeJsonPatch, readMercuryEvent, verifyMercurySignature } from "./mercury";
 
 const raw = '{"id":"evt_test"}';
 const now = 1795200000000;
@@ -75,34 +65,9 @@ it("merges a partial transaction update onto the stored patch", () => {
   });
 });
 
-it("matches normalized names conservatively and never treats a different person as the same", () => {
-  expect(confidentNameMatch("Jane Doe", "JANE DOE")).toBe(true);
-  expect(confidentNameMatch("Jane Doe", "Jane Doe, Jr.")).toBe(true);
-  expect(confidentNameMatch("Jane Doe", "Doe, Jane")).toBe(true);
-  expect(confidentNameMatch("Jane Doe", "Jane Q. Doe")).toBe(true);
-  expect(confidentNameMatch("Jane Doe", "J Doe")).toBe(true);
-  expect(confidentNameMatch("Jane Doe", "John Doe")).toBe(false);
-  expect(confidentNameMatch("Jane Smith", "Smith")).toBe(false);
-  expect(confidentNameMatch("Jane Mary Doe", "Mary Jane Doe")).toBe(false);
-  expect(confidentNameMatch("Jane Doe", "")).toBe(false);
-});
-
-it("derives one payment id and a Los Angeles posted date", () => {
-  const transactionId = "1d3042b6-af63-11f0-89d2-3503f2fcfef7";
-  expect(mercuryPaymentRequestId(transactionId)).toBe(mercuryPaymentRequestId(transactionId));
-  expect(mercuryPaymentRequestId(transactionId)).toMatch(/^[\da-f]{8}-[\da-f]{4}-5[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
-  expect(paidOn("2026-11-27T18:30:00.000Z")).toBe("2026-11-27");
-  expect(paidOn("2026-11-28T07:30:00.000Z")).toBe("2026-11-27");
+it("reads a decimal amount in cents", () => {
   expect(exactCents("1250.50")).toBe(125050);
   expect(exactCents(1250.51)).toBe(125051);
-});
-
-it("treats sent and cleared as posted, and failed, reversed, returned, and cancelled as reversals", () => {
-  expect(["sent", "cleared"].every((status) => isPostedCheckStatus(status))).toBe(true);
-  expect(isPostedCheckStatus("pending")).toBe(false);
-  expect(isPostedCheckStatus("blocked")).toBe(false);
-  expect(["failed", "reversed", "returned", "cancelled", "canceled"].every((status) => isReversalStatus(status))).toBe(true);
-  expect(isReversalStatus("blocked")).toBe(false);
 });
 
 it("adds bank credits without dropping or altering existing tables", () => {
