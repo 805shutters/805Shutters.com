@@ -31,11 +31,18 @@ After the event and bank credit are saved, the route may POST a wake. The wake i
 | `MERCURY_BANKER_WAKE_URL` | Absolute http(s) URL. Unset skips the wake. The webhook still returns 200. |
 | `MERCURY_BANKER_WAKE_SECRET` | HMAC key for the wake only. Unset skips the wake. Not Mercury's webhook secret. |
 
-The wake runs only for `transaction.created` and `transaction.updated` when `kind` is `checkDeposit` and `status` is `sent`, `cleared`, `failed`, or `reversed`. Pending checks are stored and not woken.
+The wake runs only for `transaction.created` and `transaction.updated`.
 
-Header: `X-805-Banker-Signature: t=<unix seconds>,v1=<hex>`.
+- A `checkDeposit` wakes when `status` is `sent`, `cleared`, `failed`, or `reversed`.
+- Any other positive credit wakes when `status` is `sent` or `cleared`. Stripe, Square, and card credits are labeled from the Mercury counterparty, bank description, memo, and card kind. Everything else is `otherCredit`.
+- Pending events are stored and not woken. Negative amounts and other debits are not woken.
 
-The hex is HMAC-SHA256 of `timestamp + "." + raw JSON body`, using `MERCURY_BANKER_WAKE_SECRET`.
+Headers:
+
+- `Authorization: Bearer <MERCURY_BANKER_WAKE_SECRET>`
+- `X-805-Banker-Signature: t=<unix seconds>,v1=<hex>`
+
+The hex is HMAC-SHA256 of `timestamp + "." + raw JSON body`, using `MERCURY_BANKER_WAKE_SECRET`. That secret is not `MERCURY_WEBHOOK_SECRET`.
 
 Body:
 
@@ -47,13 +54,17 @@ Body:
   "amount": 1250.5,
   "accountLast4": "9012",
   "checkNumber": "1008",
-  "counterpartyName": "Jane Doe"
+  "counterpartyName": "Jane Doe",
+  "kind": "checkDeposit",
+  "context": "MERCURY BANK EVENT | transaction.updated | mercury transaction id | sent | $1250.50 | acct ••9012 | check #1008 | Jane Doe"
 }
 ```
 
-`accountLast4` is the last four digits of an account number found on the transaction, or null. The full account number, account id, signature, and secrets are not in the body. `checkNumber` and `counterpartyName` are null when Mercury did not send them.
+`kind` is `checkDeposit`, `stripePayout`, `squarePayout`, `cardPayout`, or `otherCredit`. `accountLast4` is the last four digits of an account number found on the transaction, or null. The full account number, account id, signature, and secrets are not in the body. `checkNumber` and `counterpartyName` are null when Mercury did not send them. `context` omits an account, check, or counterparty part when that value is missing.
 
-A wake failure is logged as `Mercury banker wake failed.` and the webhook still returns 200. The log does not include the secret, signature, or body.
+A non-2xx wake is a failure. The webhook logs `Mercury banker wake failed.` and still returns 200. Each wake also logs one `{ bankerWake, status }` info line (`ok`, `failed`, or `skipped`) with the HTTP status. The log does not include the URL, secret, signature, or body.
+
+`POST /api/webhooks/mercury/test-wake/` (trailing slash) posts one fixed test wake. It requires `Authorization: Bearer <MERCURY_BANKER_TEST_TOKEN>`. An unset test token, or an unset wake URL or secret, returns 503 `{ skipped: "unconfigured" }`. A missing or wrong token returns 401. The test route writes no `crm_mercury_events`, `crm_bank_credits`, or payment rows and sends no texts.
 
 ## Check payment and void
 
