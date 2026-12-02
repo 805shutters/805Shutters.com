@@ -1,3 +1,6 @@
+import { projectLine } from './public-quote';
+import { assertContractArtworkReady } from './contract-artwork-readiness';
+import type { CrmQuoteLineItem } from './types';
 import { specialtyShutterCustomerOptions } from '../quote/specialty-shutter-customer-options';
 import { emptyNormanSpecialtyRecord } from '../quote/norman-shutter-specialty';
 import { NORMAN_SHUTTER_PANEL_RECORD, type NormanShutterPanelRecord } from '../quote/norman-shutter-panels';
@@ -332,7 +335,8 @@ it('partitions unresolved costs and fixed customer charges without changing save
  const future=(await db.query<any>('select * from sales_quote_v2_deliveries where crm_quote_id=$1',[result.future_quote_id])).rows[0];
  expect(future.customer_payload.total).toBe(258);
  expect(Object.values(future.internal_line_costs)[0]).toMatchObject({quantity:2,costStatus:'unresolved',total:null});
- const line=(await db.query<any>('select id from crm_quote_line_items where quote_id=$1',[result.future_quote_id])).rows[0];
+ const line=(await db.query<any>('select id,notes from crm_quote_line_items where quote_id=$1',[result.future_quote_id])).rows[0];
+ expect(line.notes).toBe('Cellular Shades');
  await accept(future,[line.id+'#1'],129);
  expect((await db.query<any>('select total_amount from sales_quotes where id=$1',[id(31)])).rows[0].total_amount).toBe('129.00');
  expect((await db.query<any>('select retail_snapshot from sales_quote_v2_price_snapshots where id=$1',[id(331)])).rows[0].retail_snapshot).toEqual(original);
@@ -554,6 +558,15 @@ it.each([null, {}, 'json-null'])('reserves a staff custom price with an absent s
  const p=prepareV2CustomerSendPayload({quote,lineItems,designs,snapshots});
  const delivery=await reserve(n,p,2);
  expect(delivery.customer_payload).toEqual(p);
+ const mirrored=(await db.query<any>(`select l.*,jsonb_agg(d.*) as designs from crm_quote_line_items l
+   join crm_quote_designs d on d.line_item_id=l.id where l.quote_id=$1 group by l.id`,[delivery.crm_quote_id])).rows[0];
+ expect(mirrored.notes).toBe('Cellular Shades');
+ expect(mirrored.designs[0].product_id).toBe('custom');
+ const publicLine=projectLine(mirrored as CrmQuoteLineItem,false,true);
+ expect(publicLine.productName).toBe('Cellular Shades');
+ expect(publicLine.designOptions[0].productName).toBe('Cellular Shades');
+ expect(()=>assertContractArtworkReady([publicLine])).not.toThrow();
+
  expect((await db.query<any>('select * from sales_quote_v2_price_snapshots where quote_id=$1',[id(n)])).rows).toEqual(snapshots);
  expect((await db.query<any>('select * from sales_quote_designs where line_item_id=$1',[id(n+100)])).rows).toEqual(designs);
  expect((await db.query<any>('select * from sales_quote_line_items where quote_id=$1',[id(n)])).rows).toEqual(lineItems);

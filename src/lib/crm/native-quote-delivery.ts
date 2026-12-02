@@ -1,3 +1,5 @@
+import { assertContractArtworkReady } from './contract-artwork-readiness';
+import { v2CustomerConfigurationOptions } from './sales-quote-v2-customer-configuration';
 import { getQuoteType } from "@mts/lib/quoteType";
 import { preserveCommercialContractType } from "./quote-type";
 import { selectedDeliveryQuoteIds, selectDeliveryQuotes } from "./quote-delivery-selection";
@@ -59,6 +61,7 @@ export async function prepareNativeInPersonQuote(db: SupabaseClient, quote: Row,
   if (!pub || !pub.allPriced || pub.total <= 0 || (!pub.signed && Math.round(pub.total * 100) !== Math.round(Number(delivery.customer_payload.total) * 100))) {
     throw new CrmAuthError(409, "The customer contract could not be verified for signing.");
   }
+  if (!pub.signed) assertContractArtworkReady(pub.lines);
   return { path: `/quote/${encodeURIComponent(delivery.share_token)}`, signed: pub.signed };
 }
 
@@ -123,6 +126,10 @@ async function reserveNativeSalesQuote(db: SupabaseClient, quote: Row, actor: { 
         throw error;
       }
       assertV2CustomerPayloadHasNoProtectedFields(payload);
+      assertContractArtworkReady(payload.lines.map(line => ({
+        room: line.room, productName: line.productType || '',
+        options: v2CustomerConfigurationOptions(line.configuration, { audience: 'customer' }),
+      })));
       payloads.push({ quoteId: member.id, revision: member.quote_v2_revision, payload });
     }
   }
@@ -153,6 +160,7 @@ export async function deliverFrozenNativeQuote(db: SupabaseClient, delivery: Del
   if (!pub || !pub.allPriced || Math.round(pub.total * 100) !== Math.round(Number(delivery.customer_payload.total) * 100)) {
     throw new CrmAuthError(409, "The frozen customer contract could not be verified before delivery.");
   }
+  assertContractArtworkReady(pub.lines);
   const url = publicQuoteUrl(delivery.share_token);
   const ids = delivery.request.selectedQuoteIds || [delivery.quote_id];
   const separate = [{ label: pub.quoteNumber || "Quote", url, total: pub.total }];
@@ -161,6 +169,7 @@ export async function deliverFrozenNativeQuote(db: SupabaseClient, delivery: Del
     rpcError(error, "Selected quote snapshot could not be loaded.");
     const selected = sibling && await loadPublicQuoteByToken(db, sibling.share_token);
     if (!selected || selected.signed || !selected.allPriced || Math.round(selected.total * 100) !== Math.round(Number(sibling.customer_payload.total) * 100)) throw new CrmAuthError(409, "A selected quote changed. Review the quotes before sending.");
+    assertContractArtworkReady(selected.lines);
     separate.push({ label: selected.quoteNumber || "Quote", url: publicQuoteUrl(sibling.share_token), total: selected.total });
   }
   const mail = separate.length > 1 ? buildSeparateQuotesEmail(pub.customerName, separate, delivery.request.note) : buildQuoteEmail(pub.customerName, url, pub.total, {

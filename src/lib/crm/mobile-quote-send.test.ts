@@ -21,7 +21,7 @@ vi.mock("@/lib/crm/quote-groups", async (original) => ({
   listQuoteVersions: async () => [],
 }));
 import { sendQuoteToCustomer } from "./public-quote";
-function database(status: string) {
+function database(status: string, productId = "roller", missingContract = false) {
   const updates: { table: string; patch: Record<string, unknown> }[] = [];
   const db = {
     from(table: string) {
@@ -46,7 +46,7 @@ function database(status: string) {
           return builder;
         },
         async maybeSingle() {
-          if (table === "crm_quotes" && field === "id")
+          if (table === "crm_quotes" && (field === "id" || (field === "share_token" && !missingContract)))
             return {
               data: {
                 id: "q",
@@ -70,9 +70,14 @@ function database(status: string) {
             };
           return { data: null, error: null };
         },
-        then(resolve: (result: { error: null }) => unknown) {
+        then(resolve: (result: { data?: unknown; error: null }) => unknown) {
           if (patch) updates.push({ table, patch });
-          return Promise.resolve(resolve({ error: null }));
+          const data = table === "crm_quote_line_items" ? [{
+            id: "line", room: "Window A", quantity: 1, selected_design_id: "design", sort_order: 0,
+            designs: [{ id: "design", product_id: productId, program_id: "custom", price_status: "ok",
+              unit_price: 200, details: {}, price_breakdown: { total: 200, quantity: 1 } }],
+          }] : [];
+          return Promise.resolve(resolve({ data, error: null }));
         },
       };
       return builder;
@@ -132,6 +137,12 @@ describe("mobile contract send preserves business state", () => {
       );
     },
   );
+  it.each([false, true])('blocks an unresolved contract before providers; missing=%s', async missing => {
+    const {db, updates} = database('draft', 'custom', missing);
+    await expect(sendQuoteToCustomer(db, 'q', {email:'operator@example.com'})).rejects.toThrow(missing ? /could not be verified/ : /Official 805 sketch required/);
+    expect(mocks.sms).not.toHaveBeenCalled(); expect(mocks.email).not.toHaveBeenCalled();
+    expect(updates).toEqual([]);
+  });
   it("rejects changed recipients before either provider is called", async () => {
     const { db } = database("draft");
     await expect(

@@ -1,3 +1,4 @@
+import { assertContractArtworkReady } from './contract-artwork-readiness';
 import { draperyStyle } from '@/lib/quote/drapery';
 import { originalContractLineTotal } from "@/lib/quote/contract-line-pricing";
 import { IN_HOUSE_SCHEDULE, scheduleAmounts, type PaymentSchedule } from "./payment-schedule";
@@ -612,12 +613,12 @@ function customerReadableLegacyDetail(label: string, value: string): string {
 }
 
 /** Customer-readable description of a design from the catalog (no prices leaked beyond unit_price). */
-export function describeDesign(design: CrmQuoteDesign): { productName: string; styleName: string; options: string[]; valanceArtId: string | null; frameProfileId: string | null } {
+export function describeDesign(design: CrmQuoteDesign, frozenProductType?: string | null): { productName: string; styleName: string; options: string[]; valanceArtId: string | null; frameProfileId: string | null } {
   const legacy = legacyDesignSnapshot(design);
   const product = getProduct(design.product_id);
   const draperySelections = record(record(record(design.details)[QUOTE_V2_CUSTOMER_CONFIGURATION_DETAIL]).selections);
   const drapery = draperyStyle(draperySelections.drapery_style);
-  const productName = drapery ? 'Drapery' : customerQuoteProductName(legacy?.productType || product?.name);
+  const productName = drapery ? 'Drapery' : customerQuoteProductName(frozenProductType?.trim() || legacy?.productType || product?.name);
   let styleName = "";
   if (design.program_id) {
     styleName = product?.programs.find((p) => p.id === design.program_id)?.name ?? "";
@@ -694,8 +695,8 @@ function designIllustrationGeometry(design: CrmQuoteDesign, opening: Pick<CrmQuo
   return shutterIllustrationGeometry(opening.width_in, opening.height_in, [...options, ...rawConfigurationOptions, ...rawLegacyOptions]);
 }
 
-function projectDesignOption(design: CrmQuoteDesign, quantity: number, opening?: Pick<CrmQuoteLineItem, 'width_in'|'height_in'>): PublicQuoteDesignOption {
-  const { productName, styleName, options, valanceArtId, frameProfileId } = describeDesign(design);
+function projectDesignOption(design: CrmQuoteDesign, quantity: number, opening?: Pick<CrmQuoteLineItem, 'width_in'|'height_in'>, frozenProductType?: string | null): PublicQuoteDesignOption {
+  const { productName, styleName, options, valanceArtId, frameProfileId } = describeDesign(design, frozenProductType);
   const priceReady = design.price_status === "ok";
   const unitPrice = priceReady ? round2(Number(design.unit_price)) : 0;
   return {
@@ -735,7 +736,7 @@ function isLegacyPlaceholderOption(option: PublicQuoteDesignOption): boolean {
   return details.every((detail) => LEGACY_PLACEHOLDER_DETAIL_LABELS.has(detail.label.trim().toLocaleLowerCase()));
 }
 
-export function projectLine(li: CrmQuoteLineItem, legacyMts: boolean): PublicQuoteLine {
+export function projectLine(li: CrmQuoteLineItem, legacyMts: boolean, nativeContract = false): PublicQuoteLine {
   const qty = Math.max(1, Math.floor(Number(li.quantity) || 1));
   const discountPercent = Math.min(100, Math.max(0, Number(li.discount_percent) || 0));
   if (legacyMts) {
@@ -786,7 +787,10 @@ export function projectLine(li: CrmQuoteLineItem, legacyMts: boolean): PublicQuo
       priceReady: false
     };
   }
-  const { productName, styleName, options, valanceArtId, frameProfileId } = describeDesign(design);
+  // Native snapshot creation stores productType in line.notes independently of
+  // price.productId (which may be custom). Partial contracts copy it unchanged.
+  // Ordinary CRM notes are free text and must never be used as product identity.
+  const { productName, styleName, options, valanceArtId, frameProfileId } = describeDesign(design, nativeContract ? li.notes : undefined);
   const priceReady = design.price_status === "ok";
   const unitPrice = priceReady ? round2(Number(design.unit_price)) : 0;
   const lineTotal = priceReady ? lineItemSubtotal(li) : 0;
@@ -800,7 +804,7 @@ export function projectLine(li: CrmQuoteLineItem, legacyMts: boolean): PublicQuo
     valanceArtId,
     frameProfileId,
     ...(productName === 'Shutters' ? {illustrationGeometry: designIllustrationGeometry(design, li, options)} : {}),
-    designOptions: [projectDesignOption(design, qty, li)],
+    designOptions: [projectDesignOption(design, qty, li, nativeContract ? li.notes : undefined)],
     fixedCharges: designCustomerCharges(design, qty)?.total ?? 0,
     showDesignOptions: false,
     unitPrice,
@@ -1148,7 +1152,7 @@ async function projectPublicQuote(
     lineItems = projectLegacySelectedDesigns(lineItems, sourceLines ?? []);
   }
   const projectedLines = labelDuplicatePublicQuoteRooms(lineItems.flatMap((lineItem) =>
-    expandPublicQuoteLine(projectNativeFrozenLine(quote, lineItem, projectLine(lineItem, legacyMts)))
+    expandPublicQuoteLine(projectNativeFrozenLine(quote, lineItem, projectLine(lineItem, legacyMts, nativeContract)))
   ));
   const lines = nativeContract ? projectedLines : applyStoredSignedSelection(quote, projectedLines);
   const hasOnyxShutters =
@@ -2301,6 +2305,7 @@ export async function sendQuoteToCustomer(
     const link = id === quoteId ? { token, url } : await ensureShareToken(supabase, id, actor);
     const selected = await loadPublicQuoteByToken(supabase, link.token);
     if (!selected || !selected.allPriced) throw new CrmAuthError(409, "Finish pricing every selected quote before sending.");
+    if (!selected.signed) assertContractArtworkReady(selected.lines);
     selectedQuotes.push({ label: siblings.find(sibling => sibling.id === id)?.label || selected.quoteNumber || "Quote", url: link.url, total: selected.total });
   }
   const { data: quote } = await supabase
@@ -2334,6 +2339,8 @@ export async function sendQuoteToCustomer(
   }
 
   const publicQuote = await loadPublicQuoteByToken(supabase, token);
+  if (!publicQuote) throw new CrmAuthError(409, "The customer contract could not be verified before delivery.");
+  if (!publicQuote.signed) assertContractArtworkReady(publicQuote.lines);
   const total = publicQuote?.total ?? (Number(quote.quote_total) || 0);
   const customerName = publicQuote?.customerName && publicQuote.customerName !== "Valued customer" ? publicQuote.customerName : name;
   // Mobile confirms the recipient from the displayed document. Existing callers

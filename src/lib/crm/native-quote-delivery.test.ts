@@ -76,6 +76,12 @@ describe("native customer delivery", () => {
   await expect(deliverFrozenNativeQuote(db().client, delivery, "actor")).rejects.toThrow();
   expect(mocks.email).not.toHaveBeenCalled();
  });
+ it('rejects an unmapped frozen contract before any provider claim', async () => {
+  ready(); const test=db();
+  mocks.pub.mockResolvedValue({total:100.01,allPriced:true,signed:false,lines:[{room:'Window A',productName:'Window treatment',options:[]}]});
+  await expect(deliverFrozenNativeQuote(test.client,delivery,'actor')).rejects.toThrow(/Official 805 sketch required for Window A/);
+  expect(test.rpc).not.toHaveBeenCalled(); expect(mocks.email).not.toHaveBeenCalled(); expect(mocks.sms).not.toHaveBeenCalled();
+ });
  it("normalizes and validates explicit recipients", () => {
   expect(nativeDeliveryRequest({}, { channels: { email: true, sms: false }, emails: [" CUSTOMER@example.invalid ", "customer@example.invalid"] })).toMatchObject({ email: ["customer@example.invalid"], sms: [] });
   expect(() => nativeDeliveryRequest({}, { channels: { email: false, sms: false } })).toThrow("Select");
@@ -101,6 +107,13 @@ describe("native quote preparation errors", () => {
   mocks.prepare.mockRejectedValueOnce(new V2SendPreparationError("This quote has unfinished pricing. Save and price all selected designs before sending."));
   await expect(sendNativeSalesQuote(test.client,{id:"quote",quote_number:"805-TEST",status:"draft"},actor,options)).rejects.toMatchObject({status:409,message:expect.stringContaining("Quote 805-TEST cannot be sent: This quote has unfinished pricing")});
   expect(test.rpc).not.toHaveBeenCalledWith("reserve_native_quote_selection_delivery",expect.anything());expect(mocks.email).not.toHaveBeenCalled();expect(mocks.sms).not.toHaveBeenCalled();
+ });
+ it('rejects missing product identity before reserving a new delivery',async()=>{
+  ready();const test=preparationDb();
+  mocks.prepare.mockResolvedValueOnce({backend:'authoritative_v2',total:100.01,lines:[{room:'Window A',productType:null,configuration:{selections:{}}}]});
+  await expect(sendNativeSalesQuote(test.client,{id:'quote',status:'draft'},actor,options)).rejects.toThrow(/Official 805 sketch required for Window A/);
+  expect(test.rpc).not.toHaveBeenCalledWith('reserve_native_quote_selection_delivery',expect.anything());
+  expect(mocks.email).not.toHaveBeenCalled();expect(mocks.sms).not.toHaveBeenCalled();
  });
  it("does not disguise an unexpected preparation failure as a user error", async () => {
   ready(); const test=preparationDb(); const failure=new Error("unexpected database failure");mocks.prepare.mockRejectedValueOnce(failure);

@@ -1,3 +1,4 @@
+import { assertContractArtworkReady } from './contract-artwork-readiness';
 import { selectedDeliveryQuoteIds, selectDeliveryQuotes } from "./quote-delivery-selection";
 import { incompleteQuoteLineIds } from "@/lib/quote/quote-completeness";
 import { authoritativeDesignPriceIssue } from "@mts/lib/quotePricingDisplay";
@@ -331,6 +332,7 @@ export async function prepareSalesQuoteInPerson(
   const { token } = await ensureShareToken(supabase, crmId, actor);
   const pub = await loadPublicQuoteByToken(supabase, token);
   if (!pub || !pub.allPriced || pub.total <= 0) throw new CrmAuthError(409, "Finish pricing the contract before signing.");
+  if (!pub.signed) assertContractArtworkReady(pub.lines);
   await persistSalesQuotePublicLink(supabase, id, `https://805shutters.com/quote/${encodeURIComponent(token)}`);
   return { path: `/quote/${encodeURIComponent(token)}`, signed: pub.signed };
 }
