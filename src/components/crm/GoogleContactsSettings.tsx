@@ -21,11 +21,15 @@ export function GoogleContactsSettings() {
     if (result === "connection_failed") setMessage("Google connection was not completed. Try again with 805@805shutters.com and allow Contacts access.");
     call().then(setStatus).catch(e => setMessage(e.message)).finally(() => setChecking(false));
   }, []);
-  async function run(action: "connect" | "dryRun" | "backfill" | "process") {
+  async function run(action: "connect" | "dryRun" | "backfill" | "process" | "tagNames") {
     setBusy(true); setMessage("");
     try {
       if (action === "connect") { const data = await call("/connect",{}); window.location.assign(data.url); return; }
       if (action === "dryRun") { const data = await call(`?dryRun=true${status?.connected ? "" : "&crmOnly=true"}`); setCounts(data.counts); }
+      else if (action === "tagNames") {
+        const data = await call("", { action });
+        setMessage(data.busyOrDisconnected ? "Another sync is running. Try again after it finishes." : `${data.processed} Google contact names updated. ${data.remaining} remaining; ${data.blocked} need review. CRM customer names are unchanged.`);
+      }
       else { const data = await call("",{ action }); setMessage(action === "backfill" ? `${data.queuedPopulation} CRM customers prepared. The sync processes them in resumable batches.` : `${data.processed} customers synced in this batch.`); }
       setStatus(await call());
     } catch (e) { setMessage(e instanceof Error ? e.message : "Contacts request failed."); }
@@ -36,6 +40,7 @@ export function GoogleContactsSettings() {
     <p className="eyebrow" style={{ marginTop: 32 }}>Shared business address book</p>
     <h1>805 Google Contacts</h1>
     <p>Customer contacts sync to <strong>805@805shutters.com</strong>. Existing CRM customers are included; future sold contracts queue automatically. Existing personal contact details are preserved.</p>
+    <p>Google contact names end in “805” so they are easy to find on your phone. CRM names and customer text greetings stay unchanged.</p>
     <p role="status">{checking ? "Checking connection…" : status ? status.connected ? "Google account connected." : "Google Contacts authorization is needed." : <a href="/api/crm/oauth/google?redirectTo=%2Fcrm%2Fgoogle-contacts%2F">Sign in to the CRM</a>}</p>
     {status && !status.configured && <p>Server setup is needed before Google authorization can open.</p>}
     {status && !status.storageReady && <p>Contacts database migration is needed.</p>}
@@ -43,6 +48,7 @@ export function GoogleContactsSettings() {
       <button className="button primary" disabled={busy || !status?.configured || !status?.storageReady} onClick={() => run("connect")}>{status?.connected ? "Reconnect Google" : "Connect 805 Google account"}</button>
       <button className="button secondary" disabled={busy} onClick={() => run("dryRun")}>Review dry run</button>
       {status?.connected && <><button className="button secondary" disabled={busy} onClick={() => run("backfill")}>Resume all customers</button><button className="button secondary" disabled={busy} onClick={() => run("process")}>Sync next batch</button></>}
+      {status?.connected && <button className="button secondary" disabled={busy} onClick={() => run("tagNames")}>Add 805 to contact names</button>}
     </div>
     {message && <p role="status">{message}</p>}
     {counts && <><h2>Backfill review</h2><dl>{Object.entries(counts).map(([key,value]) => <div key={key} style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #ddd", padding: 8 }}><dt>{key.replace(/([A-Z])/g," $1")}</dt><dd>{String(value)}</dd></div>)}</dl></>}

@@ -7,9 +7,16 @@ export type ContactCandidate = {
   key: string; name: string; phone: string | null; emails: string[]; addresses: string[];
   refs: string[]; issue: string | null;
 };
+export type GoogleContactName = {
+  displayName?: string; unstructuredName?: string;
+  givenName?: string; middleName?: string; familyName?: string;
+  honorificPrefix?: string; honorificSuffix?: string;
+  phoneticGivenName?: string; phoneticMiddleName?: string; phoneticFamilyName?: string;
+  metadata?: { source?: { type?: string } };
+};
 export type GooglePerson = {
   resourceName?: string; etag?: string; metadata?: { sources?: { type?: string; id?: string; etag?: string }[]; deleted?: boolean };
-  names?: { displayName?: string; unstructuredName?: string }[];
+  names?: GoogleContactName[];
   phoneNumbers?: { value?: string; canonicalForm?: string; type?: string }[];
   emailAddresses?: { value?: string; type?: string }[];
   addresses?: { formattedValue?: string; type?: string }[];
@@ -18,6 +25,25 @@ export type GooglePerson = {
 export const CONTACT_MARKER = "805 CRM customer";
 export const CONTACT_SOURCE_MARKER = "805 CRM source";
 export const contactNameKey = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export function googleContactHas805Name(person: GooglePerson): boolean {
+  const name = person.names?.find(n => n.metadata?.source?.type === "CONTACT") || person.names?.[0];
+  const structured = [name?.honorificPrefix, name?.givenName, name?.middleName, name?.familyName, name?.honorificSuffix].filter(Boolean).join(" ");
+  return [name?.displayName, name?.unstructuredName, structured].some(value => /(?:^|\s)805$/.test(value?.trim() || ""));
+}
+
+// A destination-only label: never modify a CRM candidate, key, or source name.
+export function googleContactNames805(fallbackName: string, person?: GooglePerson): GoogleContactName[] {
+  const existing = person?.names?.find(n => n.metadata?.source?.type === "CONTACT") || person?.names?.[0];
+  const fields = ["givenName", "middleName", "familyName", "honorificPrefix", "honorificSuffix", "phoneticGivenName", "phoneticMiddleName", "phoneticFamilyName"] as const;
+  const name: GoogleContactName = Object.fromEntries(fields.filter(key => existing?.[key]).map(key => [key, existing![key]]));
+  if (name.givenName || name.familyName || name.middleName) {
+    if (!googleContactHas805Name(person || {})) name.honorificSuffix = `${name.honorificSuffix || ""} 805`.trim();
+    return [name];
+  }
+  const text = (existing?.unstructuredName || existing?.displayName || fallbackName).trim();
+  return [{ unstructuredName: /(?:^|\s)805$/.test(text) ? text : `${text} 805` }];
+}
 
 export function normalizeContactPhone(input: string | null | undefined): string | null {
   // Phone fields copied from messaging apps can contain invisible bidi marks.
@@ -86,7 +112,7 @@ export function mergeGoogleContact(candidate: ContactCandidate, person?: GoogleP
   return {
     ...(person?.resourceName ? { resourceName: person.resourceName, etag: person.etag, metadata: person.metadata } : {}),
     // Existing personal details are additive only; the CRM record is never changed by Google.
-    names: person?.names?.length ? person.names : [{ unstructuredName: candidate.name }],
+    names: googleContactNames805(candidate.name, person),
     phoneNumbers: phones, emailAddresses: emails, addresses,
     userDefined: [...markers.filter(m => !((m.key === CONTACT_MARKER && m.value === candidate.key) || (m.key === CONTACT_SOURCE_MARKER && candidate.refs.includes(m.value)))), { key: CONTACT_MARKER, value: candidate.key }, ...candidate.refs.map(value => ({ key: CONTACT_SOURCE_MARKER, value }))]
   };

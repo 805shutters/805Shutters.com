@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildContactCandidates, CONTACT_MARKER, CONTACT_SOURCE_MARKER, matchGoogleContact, mergeGoogleContact, normalizeContactPhone, type GooglePerson } from "./google-contacts-model";
+import { buildContactCandidates, CONTACT_MARKER, CONTACT_SOURCE_MARKER, matchGoogleContact, mergeGoogleContact, normalizeContactPhone, googleContactNames805, googleContactHas805Name, type GooglePerson } from "./google-contacts-model";
 const candidate = () => buildContactCandidates([{ ref: "customer:1", name: "Test Person", phone: "(805) 555-1234", email: "test@example.com" }])[0];
 describe("805 Contacts reconciliation", () => {
   it("normalizes valid NANP numbers and rejects placeholders/multiple numbers", () => {
@@ -48,11 +48,35 @@ describe("805 Contacts reconciliation", () => {
     const c = candidate(); c.addresses = ["Business address"];
     const p: GooglePerson = {resourceName:"people/1",metadata:{sources:[{type:"CONTACT",etag:"version"}]},names:[{displayName:"Personal preferred name"}],phoneNumbers:[{value:"8055559999"}],emailAddresses:[{value:"personal@example.com"}],addresses:[{formattedValue:"Personal address"}],userDefined:[{key:"personal",value:"keep"}]};
     const merged = mergeGoogleContact(c,p);
-    expect(merged.names).toEqual(p.names);
+    expect(merged.names).toEqual([{unstructuredName:"Personal preferred name 805"}]);
+    expect(p.names).toEqual([{displayName:"Personal preferred name"}]);
     expect(merged.phoneNumbers).toHaveLength(2);
     expect(merged.emailAddresses).toHaveLength(2);
     expect(merged.addresses).toHaveLength(2);
     expect(merged.metadata).toEqual(p.metadata);
     expect(mergeGoogleContact(c,merged)).toEqual(merged);
+  });
+  it("labels new Google contacts without changing CRM names or reconciliation identity", () => {
+    const c = candidate(); const before = structuredClone(c);
+    const merged = mergeGoogleContact(c);
+    expect(merged.names).toEqual([{unstructuredName:"Test Person 805"}]);
+    expect(merged.userDefined).toContainEqual({key:CONTACT_MARKER,value:"test person"});
+    expect(c).toEqual(before);
+    expect(matchGoogleContact(c,[merged]).kind).toBe("matched");
+  });
+  it("keeps structured and preferred names, appends after existing suffixes, and never duplicates 805", () => {
+    for (const names of [
+      [{givenName:"Tala",familyName:"Hishmeh",displayName:"Tala Hishmeh"}],
+      [{givenName:"Amgen",honorificSuffix:"(Marcus Gassei)",displayName:"Amgen (Marcus Gassei)"}],
+      [{givenName:"Tala",familyName:"Hishmeh 805",displayName:"Tala Hishmeh 805"}],
+      [{unstructuredName:"Preferred Name 805"}]
+    ]) {
+      const original = structuredClone(names);
+      const result = googleContactNames805("CRM name",{names});
+      expect(googleContactHas805Name({names:result})).toBe(true);
+      expect(googleContactNames805("CRM name",{names:result})).toEqual(result);
+      expect(names).toEqual(original);
+    }
+    expect(googleContactNames805("",{names:[{givenName:"Amgen",honorificSuffix:"(Marcus Gassei)"}]})).toEqual([{givenName:"Amgen",honorificSuffix:"(Marcus Gassei) 805"}]);
   });
 });

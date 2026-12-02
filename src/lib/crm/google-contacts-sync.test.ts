@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTACT_MARKER } from "./google-contacts-model";
 vi.mock("./google-contacts-auth", () => ({ getContactsAccess: vi.fn(async () => "private-token") }));
-import { enqueueContactsBackfill, GoogleContactsApi, processContactsQueue } from "./google-contacts-sync";
+import { enqueueContactsBackfill, GoogleContactsApi, processContactsQueue, tagExistingGoogleContactNames } from "./google-contacts-sync";
 
 function database(options: { attempted?: boolean; mapped?: boolean; concurrent?: boolean; shared?: boolean } = {}) {
   const row = { customer_key:"test person", google_resource_name:options.mapped ? "people/1" : null, status:"pending", exception_code:null as string | null, attempts:0, create_attempted_at:options.attempted ? "2026-10-01" : null, requested_at:"2026-10-01", next_attempt_at:"2026-10-01", source_refs:["customer:1"] };
@@ -111,5 +111,32 @@ describe("durable Contacts worker", () => {
       await enqueueContactsBackfill(db);
       expect(writes).toHaveLength(0);
     }
+  });
+  it("backfills only verified mapped customer names and leaves every CRM name and queue row untouched", async()=>{
+    const {db,row,writes}=database({mapped:true}); row.status="synced"; row.customer_key="real customer";
+    const original={resourceName:"people/1",names:[{displayName:"Preferred Customer"}],userDefined:[{key:CONTACT_MARKER,value:"real customer"}]};
+    vi.spyOn(GoogleContactsApi.prototype,"list").mockResolvedValue([original,{resourceName:"people/personal",names:[{displayName:"Personal Contact"}]}]);
+    const tagged={...original,names:[{displayName:"Preferred Customer 805"}]};
+    vi.spyOn(GoogleContactsApi.prototype,"get").mockResolvedValueOnce(original).mockResolvedValueOnce(tagged);
+    const update=vi.spyOn(GoogleContactsApi.prototype,"updateName").mockResolvedValue(tagged);
+    expect(await tagExistingGoogleContactNames(db)).toMatchObject({processed:1,remaining:0,blocked:0});
+    expect(update).toHaveBeenCalledExactlyOnceWith(original);
+    expect(writes.every(w=>w.table==="crm_google_contacts_connection")).toBe(true);
+  });
+  it("does not rename contacts whose marker differs from the verified mapping", async()=>{
+    const {db,row}=database({mapped:true}); row.status="synced";row.customer_key="real customer";
+    const person={resourceName:"people/1",names:[{displayName:"Other Person"}],userDefined:[{key:CONTACT_MARKER,value:"other person"}]};
+    vi.spyOn(GoogleContactsApi.prototype,"list").mockResolvedValue([person]);
+    vi.spyOn(GoogleContactsApi.prototype,"get").mockResolvedValue(person);
+    const update=vi.spyOn(GoogleContactsApi.prototype,"updateName");
+    expect(await tagExistingGoogleContactNames(db)).toMatchObject({processed:0,remaining:1,blocked:1});
+    expect(update).not.toHaveBeenCalled();
+  });
+  it("limits the backfill Google write to names and preserves the fresh version",async()=>{
+    const api=new GoogleContactsApi("private-token");
+    const request=vi.spyOn(api,"request").mockResolvedValue({});
+    await api.updateName({resourceName:"people/1",etag:"v1",metadata:{sources:[{type:"CONTACT",etag:"fresh"}]},names:[{givenName:"Tala",familyName:"Hishmeh"}],phoneNumbers:[{value:"+18055551234"}]});
+    expect(request.mock.calls[0][0]).toContain("updatePersonFields=names&");
+    expect(request.mock.calls[0][2]).toEqual({resourceName:"people/1",etag:"v1",metadata:{sources:[{type:"CONTACT",etag:"fresh"}]},names:[{givenName:"Tala",familyName:"Hishmeh",honorificSuffix:"805"}]});
   });
 });

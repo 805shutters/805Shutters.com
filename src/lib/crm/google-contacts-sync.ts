@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CrmAuthError } from "@/lib/crm/auth";
 import { getContactsAccess } from "@/lib/crm/google-contacts-auth";
-import { buildContactCandidates, matchGoogleContact, mergeGoogleContact, normalizeContactPhone, type ContactCandidate, type ContactSource, type GooglePerson } from "@/lib/crm/google-contacts-model";
+import { buildContactCandidates, matchGoogleContact, mergeGoogleContact, normalizeContactPhone, googleContactHas805Name, googleContactNames805, CONTACT_MARKER, type ContactCandidate, type ContactSource, type GooglePerson } from "@/lib/crm/google-contacts-model";
 
 const FIELDS = "names,phoneNumbers,emailAddresses,addresses,userDefined,metadata";
 type SyncRow = { customer_key: string; google_resource_name: string | null; status: string; exception_code: string | null; attempts: number; create_attempted_at: string | null; requested_at: string; next_attempt_at: string; source_refs: string[]; processed_request_at: string | null };
@@ -60,7 +60,45 @@ export class GoogleContactsApi {
   create(candidate: ContactCandidate) { return this.request<GooglePerson>(`people:createContact?personFields=${FIELDS}`, "POST", mergeGoogleContact(candidate)); }
   update(candidate: ContactCandidate, existing: GooglePerson) {
     // Fetch a current etag and retain every existing value in each updated field.
-    return this.request<GooglePerson>(`${existing.resourceName}:updateContact?updatePersonFields=phoneNumbers,emailAddresses,addresses,userDefined&personFields=${FIELDS}`, "PATCH", mergeGoogleContact(candidate, existing));
+    return this.request<GooglePerson>(`${existing.resourceName}:updateContact?updatePersonFields=names,phoneNumbers,emailAddresses,addresses,userDefined&personFields=${FIELDS}`, "PATCH", mergeGoogleContact(candidate, existing));
+  }
+  updateName(existing: GooglePerson) {
+    return this.request<GooglePerson>(`${existing.resourceName}:updateContact?updatePersonFields=names&personFields=${FIELDS}`, "PATCH", {
+      resourceName: existing.resourceName, etag: existing.etag, metadata: existing.metadata,
+      names: googleContactNames805("", existing)
+    });
+  }
+}
+
+// Uses the same destination lease as the ordinary sync. Changes Google names
+// only; no customer/job/quote records or queue identities are written.
+export async function tagExistingGoogleContactNames(supabase: SupabaseClient, limit = 50) {
+  const lockId = randomUUID();
+  const { data: locked, error: lockError } = await supabase.rpc("crm_google_contacts_lock", { lock_id: lockId });
+  storageError(lockError);
+  if (!locked) return { processed: 0, remaining: null, blocked: 0, busyOrDisconnected: true };
+  let processed = 0, blocked = 0;
+  const stopAt = Date.now() + 220000;
+  try {
+    const api = new GoogleContactsApi(await getContactsAccess(supabase));
+    const [people, rows] = await Promise.all([api.list(), syncRows(supabase)]);
+    const mappings = new Map(rows.filter(r => r.status === "synced" && r.google_resource_name && !/\btest\b|testy|codex/i.test(r.customer_key)).map(r => [r.google_resource_name!, r]));
+    const pending = people.filter(p => mappings.has(p.resourceName || "") && !googleContactHas805Name(p));
+    for (const person of pending.slice(0, limit)) {
+      if (Date.now() > stopAt) break;
+      const current = await api.get(person.resourceName!);
+      const row = mappings.get(person.resourceName!)!;
+      if (!current.names?.length || !current.userDefined?.some(m => m.key === CONTACT_MARKER && m.value === row.customer_key)) { blocked++; continue; }
+      if (!googleContactHas805Name(current)) {
+        await api.updateName(current);
+        if (!googleContactHas805Name(await api.get(person.resourceName!))) throw new CrmAuthError(502, "Google contact name verification failed.");
+      }
+      processed++;
+    }
+    return { processed, remaining: pending.length - processed, blocked, busyOrDisconnected: false };
+  } finally {
+    const { error } = await supabase.from("crm_google_contacts_connection").update({ lease_id: null, lease_until: null }).eq("id", true).eq("lease_id", lockId);
+    storageError(error);
   }
 }
 export async function syncRows(supabase: SupabaseClient): Promise<SyncRow[]> {

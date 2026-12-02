@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse, requireCrmUser } from "@/lib/crm/auth";
 import { isMikePaymentAdminEmail } from "@/lib/crm/allowed-users";
 import { CONTACTS_ACCOUNT, contactsOAuthConfig } from "@/lib/crm/google-contacts-auth";
-import { contactsDryRun, enqueueContactsBackfill, processContactsQueue, syncRows } from "@/lib/crm/google-contacts-sync";
+import { contactsDryRun, enqueueContactsBackfill, processContactsQueue, syncRows, tagExistingGoogleContactNames } from "@/lib/crm/google-contacts-sync";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 async function admin(request: NextRequest) {
@@ -29,6 +29,7 @@ export async function POST(request: NextRequest) {
     const { action } = await request.json();
     if (action === "backfill") return NextResponse.json(await enqueueContactsBackfill(supabase));
     if (action === "process") return NextResponse.json(await processContactsQueue(supabase));
-    throw new CrmAuthError(400, "Choose backfill or process.");
+    if (action === "tagNames") return NextResponse.json(await tagExistingGoogleContactNames(supabase));
+    throw new CrmAuthError(400, "Choose backfill, process, or tagNames.");
   } catch (error) { return crmAuthErrorResponse(error); }
 }
