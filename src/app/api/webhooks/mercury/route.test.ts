@@ -433,6 +433,7 @@ it.each(["sent", "cleared", "failed", "reversed"])("wakes the banker for a %s ch
   expect(String(url)).toBe(WAKE_URL);
   expect(init.method).toBe("POST");
   const headers = new Headers(init.headers);
+  expect(headers.get("authorization")).toBe(`Bearer ${WAKE_SECRET}`);
   const signature = headers.get("x-805-banker-signature") || "";
   const timestamp = signature.match(/^t=(\d+),v1=([a-f0-9]{64})$/);
   expect(timestamp).not.toBeNull();
@@ -447,11 +448,18 @@ it.each(["sent", "cleared", "failed", "reversed"])("wakes the banker for a %s ch
     accountLast4: "9012",
     checkNumber: "1008",
     counterpartyName: "Jane Doe",
+    kind: "checkDeposit",
+    context: `MERCURY BANK EVENT | transaction.updated | ${TRANSACTION} | ${status} | $1250.50 | acct ••9012 | check #1008 | Jane Doe`,
   });
   expect(raw).not.toContain(ACCOUNT_NUMBER);
   expect(raw).not.toContain(WAKE_SECRET);
   expect(raw).not.toContain(SECRET);
   expect(raw).not.toContain("acct-fixture");
+  expect(console.info).toHaveBeenCalledWith({ bankerWake: "ok", status: 202 });
+  const logged = JSON.stringify(vi.mocked(console.info).mock.calls);
+  expect(logged).not.toContain(WAKE_URL);
+  expect(logged).not.toContain(WAKE_SECRET);
+  expect(logged).not.toContain(ACCOUNT_NUMBER);
 });
 
 it("skips the wake when the URL or secret is unset and still returns 200", async () => {

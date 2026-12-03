@@ -104,6 +104,16 @@ Do not put the token in the repo, in a migration, or in a client bundle. Set
 deployment, or in the Grok vault. This repository does not create a live secret.
 Leave the value blank in `.env.example`.
 
+## Mercury banker test wake
+
+`POST /api/webhooks/mercury/test-wake/` sends one fixed wake to `MERCURY_BANKER_WAKE_URL`.
+Use the trailing slash. Send `Authorization: Bearer <MERCURY_BANKER_TEST_TOKEN>`.
+The token is compared in constant time. If `MERCURY_BANKER_TEST_TOKEN` is unset, the route returns 503 `{ "skipped": "unconfigured" }`.
+A missing or wrong token returns 401. If the wake URL or `MERCURY_BANKER_WAKE_SECRET` is unset, the route returns that same 503.
+The route does not write `crm_mercury_events`, `crm_bank_credits`, or payment rows, and it does not send a text.
+`MERCURY_BANKER_WAKE_SECRET` is also the Bearer token on the wake itself. It is not `MERCURY_WEBHOOK_SECRET`.
+Put the real values in the deployment environment. Leave them blank in `.env.example`.
+
 ## Deploy to Vercel
 
 The deploy command validates the app, pushes `main`, waits for the GitHub-backed
