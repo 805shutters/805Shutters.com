@@ -145,5 +145,5 @@ it("uses the same payment-backed sale ledger as the dashboard", async () => {
   expect(report.week.totalCents).toBe(33120);
   expect(report.week.sales[0].dateBasis).toBe("payment");
   db.fail("crm_quote_bookkeeping_payments");
-  await expect(loadWeeklySalesSmsReport(db.client, now)).rejects.toThrow("Weekly sales unavailable");
+  await expect(loadWeeklySalesSmsReport(db.client, now)).rejects.toThrow("Sales totals unavailable");
 });

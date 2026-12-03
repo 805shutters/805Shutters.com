@@ -30,10 +30,12 @@ export function loadCompleteCrmTable(
   columns = "*",
   identityColumn = "id",
   filters: Array<{ column: string; value: string }> = [],
+  signal?: AbortSignal,
 ) {
   return collectCrmPages<Record<string, unknown>>(async (from, to) => {
     let query = supabase.from(table).select(columns);
     for (const filter of filters) query = query.eq(filter.column, filter.value);
+    if (signal) query = query.abortSignal(signal);
     const result = await query
       .order(orderColumn, { ascending: false, nullsFirst: false })
       .order(identityColumn, { ascending: true })

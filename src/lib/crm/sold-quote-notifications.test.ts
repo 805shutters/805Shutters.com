@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   recordSoldQuoteSmsProviderStatus,
   sendSoldQuoteSmsNotifications,
@@ -6,6 +6,9 @@ import {
   soldQuoteSmsStatusCallbackRequestUrl,
   soldQuoteSmsStatusCallbackUrl,
 } from "./sold-quote-notifications";
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-12-02T20:00:00Z")); });
+afterEach(() => { vi.useRealTimers(); });
 
 const defaultRecipientEnv = {
   MIKE_805_SALES_SMS_NUMBER: "",
@@ -18,6 +21,7 @@ function fakeSupabase(options: {
   claimError?: string;
   currentRow?: Record<string, unknown> | null;
   updateError?: string;
+  salesError?: string;
 }) {
   const updates: Array<Record<string, unknown>> = [];
   const activities: Array<Record<string, unknown>> = [];
@@ -26,6 +30,21 @@ function fakeSupabase(options: {
     error: options.claimError ? { message: options.claimError } : null,
   });
   const from = vi.fn((table: string) => {
+    if (!["crm_activity_events", "crm_sold_quote_sms_notifications"].includes(table)) {
+      const query = {
+        select: () => query,
+        order: () => query,
+        abortSignal: () => query,
+        range: async (from: number) => ({
+          data: table === "crm_quotes" && from === 0 ? [{
+            id: "00000000-0000-0000-0000-000000000001", job_id: "job-1",
+            signed_at: new Date().toISOString(), quote_total: 1234.56,
+          }] : [],
+          error: options.salesError ? { message: options.salesError } : null,
+        }),
+      };
+      return query;
+    }
     if (table === "crm_activity_events") {
       return {
         insert: async (row: Record<string, unknown>) => {
@@ -167,6 +186,26 @@ describe("sendSoldQuoteSmsNotifications", () => {
       last_error: null,
     });
     expect(db.activities).toHaveLength(2);
+    expect(smsSender.mock.calls.map(call => call[0].body)).toEqual([
+      "signed\n\nWeekly total: $1,234.56\n\nMonthly total: $1,234.56",
+      "signed\n\nWeekly total: $1,234.56\n\nMonthly total: $1,234.56",
+    ]);
+    expect(db.rpc.mock.calls.filter(call => call[0] === "claim_crm_sold_quote_sms_notification")
+      .map(call => call[1].p_message_body)).toEqual(smsSender.mock.calls.map(call => call[0].body));
+  });
+
+  it("preserves both alerts and contact details when totals cannot be loaded", async () => {
+    const db = fakeSupabase({ salesError: "ledger unavailable", claimRows: [{ id: "delivery-1", attempt_count: 1 }] });
+    const sender = vi.fn().mockResolvedValue({ sent: true, sid: "SM123" });
+    await sendSoldQuoteSmsNotifications(db.client, {
+      quoteId: "00000000-0000-0000-0000-000000000001", source: "in_home_sold",
+      recipientEnv: defaultRecipientEnv,
+      buildMessage: (_recipient, primary) => primary ? "signed\nCustomer Phone: 805-555-0100" : "signed\nContract PDF: https://example.test/contract",
+    }, sender);
+    expect(sender.mock.calls.map(call => call[0].body)).toEqual([
+      "signed\nCustomer Phone: 805-555-0100\n\nWeekly total: unavailable\n\nMonthly total: unavailable",
+      "signed\nContract PDF: https://example.test/contract\n\nWeekly total: unavailable\n\nMonthly total: unavailable",
+    ]);
   });
 
   it("does not send when the atomic claim is unavailable", async () => {

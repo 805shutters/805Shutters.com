@@ -3,6 +3,7 @@ import {
   SOLD_QUOTE_NOTIFICATION_RECIPIENTS,
 } from "@mts/lib/quoteSoldNotification";
 import { sendSms, toE164, type SmsResult } from "@/lib/notify/twilio";
+import { loadSoldQuoteSalesTotalsText } from "./sold-quote-sales-totals";
 
 const EVENT_KEY = "contract_signed";
 const STATUS_CALLBACK_PATH = "/api/webhooks/twilio/sold-quote-status";
@@ -268,9 +269,22 @@ export async function sendSoldQuoteSmsNotifications(
     ? soldQuoteSmsStatusCallbackRequestUrl()
     : input.statusCallbackUrl;
   const notifications: SoldQuoteSmsNotification[] = [];
+  let salesTotalsText: string;
+  try {
+    // One ledger read gives both recipients the same totals.
+    salesTotalsText = await loadSoldQuoteSalesTotalsText(supabase, input.quoteId);
+  } catch (error) {
+    // Reporting trouble must never suppress the existing sold-contract alert
+    // or turn a partial/unavailable ledger into a misleading dollar total.
+    salesTotalsText = "\n\nWeekly total: unavailable\n\nMonthly total: unavailable";
+    structuredLog("error", "sales_totals_unavailable", {
+      quoteId: input.quoteId,
+      error: error instanceof Error ? error.message : "Sales totals unavailable",
+    });
+  }
 
   for (const recipient of recipients) {
-    const body = input.buildMessage(recipient.input, recipient.role === "primary");
+    const body = input.buildMessage(recipient.input, recipient.role === "primary") + salesTotalsText;
     const claim = await claimDelivery(
       supabase,
       input.quoteId,

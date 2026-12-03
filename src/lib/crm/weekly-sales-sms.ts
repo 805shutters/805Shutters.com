@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { losAngelesDateString, losAngelesTimeString, zonedTimeToUtc } from "@/lib/booking/availability";
-import { buildClosedSalesReport } from "@/lib/crm/dashboard-metrics";
-import { loadCompleteCrmTable } from "@/lib/crm/pagination";
+import { loadClosedSalesReport } from "./closed-sales-report";
 import { isTwilioConfigured, sendSms, toE164 } from "@/lib/notify/twilio";
-import type { CrmBookkeepingEntry, CrmBookkeepingPayment, CrmClosedSalesWeek, CrmCustomer, CrmCustomerContract, CrmJob, CrmQuote } from "@/lib/crm/types";
+import type { CrmClosedSalesWeek } from "@/lib/crm/types";
 
 /** The two UTC cron slots cover PST/PDT; only Sunday 17:00 Pacific may send. */
 export function weeklySalesCutoff(now: Date): Date | null {
@@ -27,19 +26,7 @@ function weeklySalesEventId(key: string) {
 }
 
 export async function loadWeeklySalesSmsReport(supabase: SupabaseClient, cutoff: Date) {
-  const results = await Promise.all([
-    loadCompleteCrmTable(supabase, "crm_jobs"),
-    loadCompleteCrmTable(supabase, "crm_quotes"),
-    loadCompleteCrmTable(supabase, "crm_customer_contracts"),
-    loadCompleteCrmTable(supabase, "crm_quote_bookkeeping_entries", "sold_date"),
-    loadCompleteCrmTable(supabase, "crm_customers", "latest_sold_date"),
-    loadCompleteCrmTable(supabase, "crm_quote_bookkeeping_payments", "paid_at"),
-  ]);
-  for (const result of results) if (result.error) throw new Error(`Weekly sales unavailable: ${result.error.message}`);
-  const [jobs, quotes, contracts, entries, customers, payments] = results.map(result => result.data || []);
-  const report = buildClosedSalesReport({ jobs: jobs as CrmJob[], quotes: quotes as CrmQuote[],
-    contracts: contracts as CrmCustomerContract[], entries: entries as CrmBookkeepingEntry[], customers: customers as CrmCustomer[],
-    payments: payments as CrmBookkeepingPayment[], now: cutoff, includeCurrentWeek: true });
+  const report = await loadClosedSalesReport(supabase, cutoff);
   const week = report.weeks[0];
   const reviewCount = report.review.filter(item => !item.signedAt || (item.signedAt >= week.startAt && item.signedAt <= cutoff.toISOString())).length;
   return { week, reviewCount, body: weeklySalesSmsBody(week, reviewCount), cutoff: cutoff.toISOString() };
