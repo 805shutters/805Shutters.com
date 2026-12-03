@@ -73,7 +73,7 @@ export const PAYMENT_VOID_FIELDS = [
 ] as const;
 
 export const PAYMENT_PROCESSORS = ["stripe", "square", "zelle", "check"] as const;
-export const PAYMENT_PURPOSES = ["deposit", "balance", "progress", "full"] as const;
+export const PAYMENT_PURPOSES = ["deposit", "balance", "progress", "full", "partial"] as const;
 
 export type PaymentProcessor = (typeof PAYMENT_PROCESSORS)[number];
 export type PaymentPurpose = (typeof PAYMENT_PURPOSES)[number];
@@ -238,10 +238,13 @@ export function parsePayment(input: unknown): PaymentPayload {
   }
   const purpose = requiredText(payment.purpose, "payment.purpose", 20);
   if (!(PAYMENT_PURPOSES as readonly string[]).includes(purpose)) {
-    throw new IntakeError(422, "payment.purpose must be deposit, balance, progress, or full.");
+    throw new IntakeError(422, "payment.purpose must be deposit, balance, progress, full, or partial.");
   }
-  if (processor === "check" && purpose !== "deposit" && purpose !== "balance") {
-    throw new IntakeError(422, "payment.purpose for a check must be deposit or balance.");
+  if (processor === "check" && purpose !== "deposit" && purpose !== "balance" && purpose !== "partial") {
+    throw new IntakeError(422, "payment.purpose for a check must be deposit, balance, or partial.");
+  }
+  if (processor !== "check" && purpose === "partial") {
+    throw new IntakeError(422, "payment.purpose partial is only used for a check.");
   }
   const stripeAccountId = optionalText(payment.stripe_account_id, "payment.stripe_account_id", 80);
   if (processor === "stripe" && !stripeAccountId) {
