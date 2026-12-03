@@ -679,7 +679,13 @@ export function describeDesign(design: CrmQuoteDesign, frozenProductType?: strin
         ...motorizationOptions,
       ];
   const savedOptions = record(record(design.price_breakdown).optionsJson);
-  const customerNote = customerVisibleNoteText(savedOptions.customer_note, savedOptions.customer_notes);
+  // The quote builder's "Add a note for the contract..." box is design.notes.
+  // An explicit customer note still wins. Quote-level job notes stay on installer_notes.
+  const customerNote = customerVisibleNoteText(
+    savedOptions.customer_note,
+    savedOptions.customer_notes,
+    design.notes,
+  );
   if (customerNote) options.push(`Notes: ${customerNote}`);
   // Resolve before brand removal: shared frame names can have a different AquaShield section.
   const frameIdentity = options.some(option => /^(supplier|manufacturer):/i.test(option)) ? options : [...options, `Manufacturer: ${product?.manufacturer ?? ''}`];

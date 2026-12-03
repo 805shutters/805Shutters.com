@@ -274,6 +274,7 @@ export function getQuoteDesignDetails(
       (design as SalesQuoteDesign & { customer_notes?: unknown }).customer_notes,
       options.customer_note,
       options.customer_notes,
+      design.notes,
     );
     if (note) details.push({ label: "Notes", value: note });
   }

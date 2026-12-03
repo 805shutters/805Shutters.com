@@ -28,6 +28,7 @@ import {
 } from "./public-quote";
 import { DEFAULT_ADJUSTMENTS, type QuoteAdjustments } from "@/lib/crm/quote-builder";
 import { getProductColorOptions } from "@/lib/quote/product-color-options";
+import { signedSnapshotPublicQuote } from "./signed-contract-snapshot";
 import type { CrmQuoteDesign, CrmQuoteLineItem } from "./types";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -109,7 +110,7 @@ function design(over: Partial<CrmQuoteDesign>): CrmQuoteDesign {
     price_breakdown: over.price_breakdown ?? {},
     price_status: "ok",
     priced_at: null,
-    notes: null,
+    notes: over.notes ?? null,
   };
 }
 
@@ -265,6 +266,90 @@ describe("describeDesign (customer-readable, no internal data leaked)", () => {
     expect(serialized).not.toContain("profit");
     expect(serialized).not.toContain("168.75");
     expect(serialized).not.toContain("337.5");
+  });
+
+  it("shows design.notes on the public line and signed-contract snapshot when no customer note is set", () => {
+    const contractNote = "Face Fabric- Lasso White / Relaxed Roman";
+    const source = design({
+      id: "roman-design",
+      product_id: "roman",
+      notes: contractNote,
+      price_breakdown: {
+        source: "mts_805_bookkeeping",
+        productType: "Roman Shades",
+        optionsJson: {},
+        details: [
+          { label: "Fabric", value: "Lasso White" },
+          { label: "Notes", value: contractNote },
+        ],
+      },
+    });
+    expect(describeDesign(source).options).toEqual([
+      "Fabric: Lasso White",
+      `Notes: ${contractNote}`,
+    ]);
+    const line = projectLine({
+      id: "line-1",
+      selected_design_id: source.id,
+      room: "Living",
+      quantity: 1,
+      discount_percent: 0,
+      designs: [source],
+    } as CrmQuoteLineItem, true);
+    expect(line.options.join("\n")).toContain(`Notes: ${contractNote}`);
+    expect(line.designOptions[0]?.options).toContain(`Notes: ${contractNote}`);
+    const snapshot = buildSignedContractSnapshot({
+      customerName: "Sample",
+      customerAddress: null,
+      customerPhone: null,
+      customerEmail: null,
+      business: { name: "805 Shutters", phone: "805-806-9344", website: "https://www.805shutters.com", email: "805@805shutters.com" },
+      lines: [line],
+      subtotal: line.lineTotal,
+      fees: [],
+      discount: 0,
+      tax: 0,
+      sourceTotalAdjustment: 0,
+      depositDue: 0,
+      balanceDue: line.lineTotal,
+      total: line.lineTotal,
+      adjustments: DEFAULT_ADJUSTMENTS,
+      hasOnyxShutters: false,
+    } as unknown as PublicQuote, "2026-12-03T00:00:00.000Z", "Sample");
+    expect(snapshot.lines[0]?.options).toEqual(line.options);
+    expect(signedSnapshotPublicQuote(snapshot).lines[0]?.options.join("\n")).toContain(`Notes: ${contractNote}`);
+
+    const explicit = design({
+      product_id: "roman",
+      notes: contractNote,
+      price_breakdown: {
+        source: "mts_805_bookkeeping",
+        productType: "Roman Shades",
+        optionsJson: { customer_note: "Match the kitchen trim", customer_notes: "Use the existing valance" },
+        details: [
+          { label: "Fabric", value: "Lasso White" },
+          { label: "Notes", value: contractNote },
+        ],
+      },
+    });
+    expect(describeDesign(explicit).options).toContain("Notes: Match the kitchen trim");
+    expect(describeDesign(explicit).options.join("\n")).not.toContain(contractNote);
+
+    const blank = design({
+      product_id: "roman",
+      notes: "   ",
+      price_breakdown: {
+        source: "mts_805_bookkeeping",
+        productType: "Roman Shades",
+        optionsJson: { customer_note: "  ", customer_notes: "\n" },
+        details: [
+          { label: "Fabric", value: "Lasso White" },
+          { label: "Notes", value: "   " },
+        ],
+      },
+    });
+    expect(describeDesign(blank).options.join("\n")).not.toMatch(/^Notes:/m);
+    expect(describeDesign(blank).options).toContain("Fabric: Lasso White");
   });
 });
 
