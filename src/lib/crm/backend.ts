@@ -1,4 +1,5 @@
 import { ACTIVE_DESIGN_COLUMNS, activeDesignEvidence } from "./active-design-evidence";
+import { appointmentCustomerFields } from "./calendar-customer-fields";
 import { readActivityRows, type ActivityReadOptions, type ActivityCursor } from "./activity-pages";
 import type { KenPayoffAlias } from "./ken-payoff-identity";
 import { assertCustomerFileDeletable } from "./customer-file-delete-guard";
@@ -1148,7 +1149,11 @@ export function enrichCalendarEventsWithJobDetails(
 
   return events.map((event) => {
     const job = event.job_id ? jobsById.get(event.job_id) : null;
-    if (!job) return { ...event, quoteStatus: null };
+    if (!job) {
+      const fields = appointmentCustomerFields(event);
+      return { ...event, customer_name: fields.name, customer_phone: fields.phone, customer_email: fields.email,
+        customer_address: fields.address, customer_city: fields.city, customer_notes: fields.notes, quoteStatus: null };
+    }
     const relatedJobsById = new Map<string, CrmJob>([[job.id, job]]);
     for (const key of calendarCustomerIdentityKeys(job)) {
       for (const relatedJob of jobsByCustomerIdentity.get(key) || []) {
@@ -1174,6 +1179,7 @@ export function enrichCalendarEventsWithJobDetails(
 
     const relatedContracts = [...relatedContractsById.values()];
     const savedCustomer = jsonRecord(event.meta?.appointmentCustomer);
+    const customerFields = appointmentCustomerFields(event, job);
     const visitField = (key: string, fallback: string | null) => typeof savedCustomer[key] === "string" ? savedCustomer[key] as string : fallback;
     const jobStatus = relatedJobs.reduce((status, relatedJob) => advanceJobStatus(status, relatedJob.status), job.status);
     const quoteSignedAt = latestCalendarTimestamp(relatedQuotes.map((quote) => quote.signed_at));
@@ -1184,10 +1190,10 @@ export function enrichCalendarEventsWithJobDetails(
       customer_name: visitField("name", event.customer_name || job.customer_name) || job.customer_name,
       customer_phone: visitField("phone", job.phone),
       customer_email: visitField("email", job.email),
-      customer_address: event.meta?.returnVisit ? event.location : event.location || job.address,
+      customer_address: typeof savedCustomer.address === "string" ? customerFields.address : event.meta?.returnVisit ? event.location : event.location || job.address,
       customer_city: visitField("city", job.city),
       product_interest: visitField("productInterest", job.product_interest) || job.product_interest,
-      customer_notes: event.meta?.returnVisit ? event.notes : event.notes || job.notes,
+      customer_notes: typeof savedCustomer.notes === "string" ? customerFields.notes : event.meta?.returnVisit ? event.notes : event.notes || job.notes,
       job_status: jobStatus,
       quote_sent_at: latestCalendarTimestamp(relatedQuotes.map((quote) => quote.sent_at)),
       quote_signed_at: quoteSignedAt,

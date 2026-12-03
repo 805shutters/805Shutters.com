@@ -41,7 +41,8 @@ const quoteReadTables = [
 
 describe("bot role function grants migration", () => {
   it("sorts after the lock migration and stays additive", () => {
-    const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort();
+    // Keep the historical dependency ordering independent of later migrations.
+    const names = readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql") && name <= "20261202120000_email_intake_payment_void.sql").sort();
     expect(names.at(-1)).toBe("20261202120000_email_intake_payment_void.sql");
     expect(names.at(-2)).toBe("20261130145948_owner_payment_alerts.sql");
     expect(names.at(-3)).toBe("20261129223000_po_and_side_mark_format.sql");

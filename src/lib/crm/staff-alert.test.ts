@@ -822,7 +822,9 @@ describe("staff alert migration", () => {
     expect(names.includes(poFormat)).toBe(true);
     expect(names.includes(ownerPayments)).toBe(true);
     expect(names.includes(paymentVoid)).toBe(true);
-    for (const name of names) {
+    // This assertion covers the migration history known when this feature shipped.
+    // Later additive migrations must not require updating every historical test.
+    for (const name of names.filter(name => name <= paymentVoid)) {
       if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy, poFormat, ownerPayments, paymentVoid].includes(name)) {
         expect(file > name).toBe(true);
       }
@@ -839,7 +841,7 @@ describe("staff alert migration", () => {
     expect(poFormat > policy).toBe(true);
     expect(ownerPayments > poFormat).toBe(true);
     expect(paymentVoid > ownerPayments).toBe(true);
-    expect(names.at(-1)).toBe(paymentVoid);
+    expect(names).toContain(paymentVoid);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");
