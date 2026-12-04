@@ -10,6 +10,7 @@ export type DistributionAudit = {
   costReview?: { cogs: number; expenses: number; reference: string };
   returnVisitCostReference?: string;
   priorDistribution?: { amount: number; reference: string };
+  commissionReview?: { amount: number; reference: string };
 };
 const cents = (n: number) => Math.round(n * 100);
 const dollars = (n: number) => n / 100;
@@ -23,6 +24,12 @@ export function distributionAudit(row: CrmBookkeepingRow): DistributionAudit {
 export function ownerDistributionReadiness(row: CrmBookkeepingRow, link: MtsInstallLink | null,
   processors: ProcessorPayment[], policy: DistributionPolicy | null) {
   const audit = distributionAudit(row), blockers: string[] = [...(audit.blockers || [])];
+  const allExpenses = dollars(cents(row.expensesTotal) + cents(row.remakeTotal || 0));
+  const commission = row.jessicaCommission || 0;
+  if (!row.salesOwner) blockers.push("Sales ownership must be verified before excluding a commission.");
+  if (row.salesOwner === "jessica" && (!audit.commissionReview?.reference
+    || !validAmount(audit.commissionReview.amount) || cents(audit.commissionReview.amount) !== cents(commission)))
+    blockers.push("Jessica commission requires reconciliation against the existing commission ledger.");
   const visits = (audit.completedVisits || []).filter(v => v.mtsJobId && v.reference && Number.isFinite(Date.parse(v.completedAt)));
   const linkedComplete = link?.match_status === "verified" && link.install_status === "complete" && link.verified_completion_date;
   const completedAt = visits.map(v => v.completedAt).sort().at(-1) || (linkedComplete ? `${linkedComplete}T12:00:00-08:00` : null);
@@ -68,7 +75,7 @@ export function ownerDistributionReadiness(row: CrmBookkeepingRow, link: MtsInst
   if (typeof sourceCost === "number" && cents(sourceCost) !== cents(row.cogs))
     blockers.push("Manufacturer source cost conflicts with the bookkeeping cost.");
   if (!audit.costReview?.reference || cents(audit.costReview.cogs) !== cents(row.cogs)
-    || cents(audit.costReview.expenses) !== cents(row.expensesTotal))
+    || cents(audit.costReview.expenses) !== cents(allExpenses))
     blockers.push("Final manufacturer costs, expenses and reserves need reconciliation.");
   // Prior distributions must be explicitly reconciled, including a verified zero.
   if (!audit.priorDistribution?.reference || !validAmount(audit.priorDistribution.amount)) blockers.push("Prior owner distributions need reconciliation to prevent a duplicate allocation.");
@@ -79,12 +86,12 @@ export function ownerDistributionReadiness(row: CrmBookkeepingRow, link: MtsInst
   const expenseFeeCents = row.expenses.filter(e => e.category === "processing_fee").reduce((s, e) => s + cents(e.amount), 0);
   if (expenseFeeCents) blockers.push("Processing-fee expenses need reconciliation against processor fees to avoid counting them twice.");
   const reserves = validPolicy ? {
-    payoff: dollars(Math.round(cents(row.total) * policy.payoffPercent / 100)),
+    payoff: row.kenCutOverride !== null && row.kenCutOverride !== undefined ? row.kenCutOverride : dollars(Math.round(cents(row.total) * policy.payoffPercent / 100)),
     marketing: dollars(Math.round(cents(row.total) * policy.marketingPercent / 100)),
     tax: dollars(Math.round(cents(row.total) * policy.taxPercent / 100)),
   } : null;
   const profit = invoiceKnown && feesKnown && reserves ? dollars(cents(row.total) - cents(row.cogs)
-    - cents(row.installationInvoiceAmount) - feeCents - cents(row.expensesTotal)
+    - cents(row.installationInvoiceAmount) - feeCents - cents(allExpenses) - cents(commission)
     - cents(reserves.payoff) - cents(reserves.marketing) - cents(reserves.tax)) : null;
   const uniqueBlockers = [...new Set(blockers)];
   return {
@@ -93,7 +100,7 @@ export function ownerDistributionReadiness(row: CrmBookkeepingRow, link: MtsInst
     scheduledDate: link?.scheduled_install_date || null, visits, customerTotal: row.total, received: row.paidTotal,
     cogs: row.cogs, installationInvoiceNumber: row.installationInvoiceNumber,
     installationCost: invoiceKnown ? row.installationInvoiceAmount : null,
-    installationPaidRecorded: row.installationInvoicePaidAmount, expenses: row.expensesTotal,
+    installationPaidRecorded: row.installationInvoicePaidAmount, expenses: allExpenses, commission,
     processingFees: feesKnown ? dollars(feeCents) : null, reserves, provisionalProfit: profit,
     eligibleAmount: !uniqueBlockers.length && profit !== null ? Math.max(0, dollars(cents(profit) - cents(audit.priorDistribution?.amount || 0))) : 0,
     ready: uniqueBlockers.length === 0, blockers: uniqueBlockers,

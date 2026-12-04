@@ -10,7 +10,7 @@ const audit: DistributionAudit = {
 };
 const row = {
   id: "entry", jobId: "job", quoteId: "quote", customerName: "Customer", total: 2000, paidTotal: 2000,
-  balance: 0, isPaidInFull: true, cogs: 900, expensesTotal: 20, expenses: [{ amount: 20, category: "other" }],
+  balance: 0, isPaidInFull: true, cogs: 900, expensesTotal: 20, remakeTotal: 0, salesOwner: "mike", jessicaCommission: 0, expenses: [{ amount: 20, category: "other" }],
   installationMatchStatus: "matched", installationInvoiceNumber: "INV1", installationInvoiceDocumentId: "doc",
   installationInvoiceAmount: 140, installationInvoicePaidAmount: 140, creditIn: 0, creditOut: 0,
   costMeta: { ownerDistributionAudit: audit },
@@ -54,5 +54,12 @@ describe("owner distribution cash readiness", () => {
   });
   it("holds fee expenses for deduplication instead of subtracting a fee twice", () => {
     expect(calculate({ ...row, expenses: [{ category: "processing_fee", amount: 20 }] as CrmBookkeepingRow["expenses"] }).ready).toBe(false);
+  });
+  it("includes remakes, preserves explicit buyout overrides and requires commission review", () => {
+    expect(calculate({ ...row, salesOwner: null }).ready).toBe(false);
+    expect(calculate({ ...row, salesOwner: "jessica", jessicaCommission: 100 }).ready).toBe(false);
+    const result = calculate({ ...row, salesOwner: "jessica", jessicaCommission: 100, remakeTotal: 50, kenCutOverride: 0,
+      costMeta: { ownerDistributionAudit: { ...audit, costReview: { ...audit.costReview!, expenses: 70 }, commissionReview: { amount: 100, reference: "Commission ledger reviewed" } } } });
+    expect(result).toMatchObject({ ready: true, expenses: 70, commission: 100, eligibleAmount: 661.7, reserves: { payoff: 0 } });
   });
 });

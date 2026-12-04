@@ -13,3 +13,7 @@ Mercury webhook ingestion retains positive and negative transactions in service-
 The review covers linked 805 records. Cross-check MTS jobs/service reports for missing completions, measures mislabeled as installs, return visits, canceled visits, and incomplete links. Never substitute a scheduled date or payment date for actual installation. Source load failure returns unavailable, not an empty successful reconciliation.
 
 Deployment order: apply the additive bank-evidence migration before deploying the webhook change. It adds no triggers, external calls, or money movement. Historical backfill must preserve actual provider status and must not replay notifications.
+
+Costs include remake expenses and existing Jessica commission. Unknown sales ownership is a hold; Jessica sales require `commissionReview` matching the existing commission ledger. An explicit Ken dollar override is retained. CRM currently uses a 7% advertising reserve on sales from July 20, 2026, while the Banker has a 3.5% cash allocation rule. Those may represent different purposes; do not silently replace one with the other or count an already-funded reserve twice. Reserve confirmation and cost review must resolve this before readiness.
+
+Stripe payout composition version 2 retains the payout debit as evidence but excludes only that same payout's debit from its funding subtotal. Fees and refunds remain in the subtotal; legacy partial checkpoints restart. Bank matching uses the existing idempotent `match_stripe_bank` function and never creates a customer payment.

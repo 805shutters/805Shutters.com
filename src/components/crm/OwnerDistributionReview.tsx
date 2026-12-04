@@ -12,6 +12,7 @@ const localDate = (s: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "A
 export function OwnerDistributionReview({ session }: { session: Session }) {
   const [data, setData] = useState<Result | null>(null), [error, setError] = useState("");
   const [since, setSince] = useState(() => `${localDate(new Date().toISOString()).slice(0, 7)}-01`);
+  const [through, setThrough] = useState(() => localDate(new Date().toISOString()));
   const [loading, setLoading] = useState(false);
   async function load() {
     setLoading(true); setError("");
@@ -25,19 +26,22 @@ export function OwnerDistributionReview({ session }: { session: Session }) {
   }
   // This panel makes no mutation requests and has no transfer control.
   useEffect(() => { void load(); }, [session.access_token]); // eslint-disable-line react-hooks/exhaustive-deps
-  const rows = (data?.rows || []).filter(r => r.completedAt ? localDate(r.completedAt) >= since : Boolean(r.scheduledDate && r.scheduledDate >= since));
+  const rows = (data?.rows || []).filter(r => { const date = r.completedAt ? localDate(r.completedAt) : r.scheduledDate; return Boolean(date && date >= since && date <= through); });
   return <section className="my-6 rounded border p-4" aria-label="Owner distribution readiness">
     <h2 className="text-2xl font-semibold">Owner distribution readiness</h2>
     <p>Verified job profit and the money in your bank account are separate. This review initiates no transfers.</p>
     <div className="my-3 flex flex-wrap gap-4"><label>Installed or scheduled since <input aria-label="Distribution review start date" type="date" value={since} onChange={e => setSince(e.target.value)} /></label>
+      <label>Through <input aria-label="Distribution review end date" type="date" value={through} onChange={e => setThrough(e.target.value)} /></label>
       <button type="button" onClick={() => void load()} disabled={loading}>{loading ? "Checking…" : "Refresh readiness"}</button></div>
     {error && <p role="alert">{error}</p>}
     {data && <><p><strong>{money(rows.reduce((sum, r) => sum + r.eligibleAmount, 0))} verified eligible</strong> · {rows.length} job scopes · checked {new Date(data.asOf).toLocaleString("en-US", { timeZone: "America/Los_Angeles" })} PT</p>
       <p>Scheduled visits remain unverified until completion evidence arrives. Return visits can affect an older sale; each contract is shown separately.</p>
+      <p>This list covers linked CRM records. Check MTS completion reports for missing jobs and unlinked return visits before treating the list as complete.</p>
       {rows.map(r => <details key={r.key} className="my-3 rounded border p-3"><summary><strong>{r.customerName} · {r.quoteNumber || "Legacy job"}</strong> · {r.completedAt ? `Completed ${localDate(r.completedAt)}` : `Scheduled ${r.scheduledDate}; completion unverified`} · {money(r.eligibleAmount)} eligible</summary>
         <div className="overflow-x-auto"><table><tbody>
           <tr><th>Customer total / recorded received</th><td>{money(r.customerTotal)} / {money(r.received)}</td></tr>
-          <tr><th>Manufacturer cost / other expenses</th><td>{money(r.cogs)} / {money(r.expenses)}</td></tr>
+          <tr><th>Manufacturer cost / expenses including remakes</th><td>{money(r.cogs)} / {money(r.expenses)}</td></tr>
+          <tr><th>Jessica commission</th><td>{money(r.commission)}</td></tr>
           <tr><th>MTS invoice / cost</th><td>{r.installationInvoiceNumber || "Missing"} / {money(r.installationCost)}</td></tr>
           <tr><th>Processing fees</th><td>{money(r.processingFees)}</td></tr>
           <tr><th>Reserves: payoff / marketing / tax</th><td>{r.reserves ? `${money(r.reserves.payoff)} / ${money(r.reserves.marketing)} / ${money(r.reserves.tax)}` : "Policy needs confirmation"}</td></tr>
