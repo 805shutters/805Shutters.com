@@ -439,11 +439,153 @@ describe("PAYMENT", () => {
       reference: "txn-mercury-3",
       purpose: "progress",
       stripe_account_id: undefined
-    }))).toMatchObject({ status: 422 });
+    }))).toMatchObject({ status: 422, body: { error: "payment.purpose for a check must be deposit, balance, or partial." } });
+    expect(await dispatchEmailIntake(db as never, payment({ message_id: "check-full" }, {
+      processor: "check",
+      reference: "txn-mercury-4",
+      purpose: "full",
+      stripe_account_id: undefined
+    }))).toMatchObject({ status: 422, body: { error: "payment.purpose for a check must be deposit, balance, or partial." } });
     expect(await dispatchEmailIntake(db as never, payment({ message_id: "check-5" }, {
       processor: "stripe",
       check_number: "1008"
     }))).toMatchObject({ status: 422 });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(2);
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
+  it("records a partial Mercury check, replays it, and voids it without texting or changing the quote", async () => {
+    const db = memory();
+    const body = payment({ message_id: "check-partial" }, {
+      processor: "check",
+      reference: "txn-mercury-partial",
+      purpose: "partial",
+      amount: 200,
+      paid_at: "2026-11-27",
+      stripe_account_id: undefined,
+      check_number: "1010",
+      counterparty: "Jane Doe"
+    });
+    const preview = await dispatchEmailIntake(db as never, { ...body, dry_run: true, message_id: "check-partial-dry" });
+    expect(preview).toMatchObject({
+      status: 200,
+      body: {
+        dry_run: true,
+        reused: false,
+        would_write: {
+          payment: {
+            payment_type: "check",
+            payment_label: "Check partial payment",
+            external_source: "mercury",
+            external_id: "txn-mercury-partial",
+            amount: 200
+          }
+        }
+      }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toEqual([]);
+    const saved = await dispatchEmailIntake(db as never, body);
+    expect(saved).toMatchObject({
+      status: 200,
+      body: {
+        reused: false,
+        payment: { processor: "check", external_source: "mercury", external_id: "txn-mercury-partial", amount: 200 }
+      }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quote_bookkeeping_payments[0]).toMatchObject({
+      payment_type: "check",
+      payment_label: "Check partial payment",
+      external_source: "mercury",
+      external_id: "txn-mercury-partial",
+      amount: 200,
+      meta: { purpose: "partial", mercury_transaction_id: "txn-mercury-partial", check_number: "1010" }
+    });
+    expect(db.tables.crm_quotes[0].status).toBe("sold");
+    expect(db.writes.every((write) => write.table === "crm_quote_bookkeeping_payments" || write.table === "crm_activity_events")).toBe(true);
+    const again = await dispatchEmailIntake(db as never, payment({ message_id: "check-partial-replay", idempotency_key: "partial-key" }, {
+      processor: "check",
+      reference: "txn-mercury-partial",
+      purpose: "partial",
+      amount: 200,
+      paid_at: "2026-11-27",
+      stripe_account_id: undefined,
+      check_number: "1010",
+      counterparty: "Jane Doe"
+    }));
+    expect(again).toMatchObject({ status: 200, body: { reused: true, payment: { external_id: "txn-mercury-partial" } } });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    const conflict = await dispatchEmailIntake(db as never, payment({ message_id: "check-partial-conflict" }, {
+      processor: "check",
+      reference: "txn-mercury-partial",
+      purpose: "partial",
+      amount: 150,
+      paid_at: "2026-11-27",
+      stripe_account_id: undefined
+    }));
+    expect(conflict).toMatchObject({ status: 409 });
+    expect(db.tables.crm_quote_bookkeeping_payments[0].amount).toBe(200);
+    expect(db.tables.crm_quote_bookkeeping_payments[0].payment_label).toBe("Check partial payment");
+    const paymentId = String(db.tables.crm_quote_bookkeeping_payments[0].id);
+    expect(saved).toMatchObject({ body: { payment: { id: paymentId } } });
+    const voided = await dispatchEmailIntake(db as never, {
+      type: "PAYMENT_VOID",
+      message_id: "void-partial",
+      quote_id: QUOTE,
+      payment_id: paymentId,
+      reason: "Recorded without bank evidence"
+    });
+    expect(voided).toMatchObject({
+      status: 200,
+      body: { type: "PAYMENT_VOID", reused: false, payment: { id: paymentId, amount: 0, payment_label: "Check partial payment VOIDED" } }
+    });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quote_bookkeeping_payments[0]).toMatchObject({
+      id: paymentId,
+      amount: 0,
+      payment_type: "check",
+      payment_label: "Check partial payment VOIDED",
+      external_source: "mercury",
+      external_id: "txn-mercury-partial"
+    });
+    expect(db.writes.some((write) => write.op === "delete")).toBe(false);
+    const voidReplay = await dispatchEmailIntake(db as never, {
+      type: "PAYMENT_VOID",
+      message_id: "void-partial-replay",
+      quote_id: QUOTE,
+      payment_id: paymentId,
+      reason: "Recorded without bank evidence"
+    });
+    expect(voidReplay).toMatchObject({ status: 200, body: { reused: true, payment: { amount: 0, payment_label: "Check partial payment VOIDED" } } });
+    expect(db.tables.crm_quote_bookkeeping_payments).toHaveLength(1);
+    expect(db.tables.crm_quotes[0].status).toBe("sold");
+    expect(sendSms).not.toHaveBeenCalled();
+  });
+
+  it("rejects partial for stripe, square, and zelle and still labels their other purposes", async () => {
+    const db = memory();
+    for (const processor of ["stripe", "square", "zelle"] as const) {
+      const rejected = await dispatchEmailIntake(db as never, payment({ message_id: `${processor}-partial` }, {
+        processor,
+        reference: `${processor}-partial`,
+        purpose: "partial",
+        stripe_account_id: processor === "stripe" ? "acct_123" : undefined
+      }));
+      expect(rejected).toMatchObject({ status: 422, body: { error: "payment.purpose partial is only used for a check." } });
+    }
+    const square = await dispatchEmailIntake(db as never, payment({ message_id: "square-progress" }, {
+      processor: "square",
+      reference: "sq_progress",
+      purpose: "progress",
+      stripe_account_id: undefined
+    }));
+    expect(square).toMatchObject({ status: 200, body: { payment: { external_source: "square", external_id: "sq_progress" } } });
+    expect(db.tables.crm_quote_bookkeeping_payments.map((row) => row.payment_label)).toEqual(["Balance payment"]);
+    expect(await dispatchEmailIntake(db as never, payment({ message_id: "unknown-purpose" }, { purpose: "installment" }))).toMatchObject({
+      status: 422,
+      body: { error: "payment.purpose must be deposit, balance, progress, full, or partial." }
+    });
+    expect(db.tables.crm_quotes[0].status).toBe("sold");
     expect(sendSms).not.toHaveBeenCalled();
   });
 

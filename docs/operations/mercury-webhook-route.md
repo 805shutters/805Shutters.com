@@ -70,6 +70,6 @@ A non-2xx wake is a failure. The webhook logs `Mercury banker wake failed.` and 
 
 CRM Writer, not this route, writes the payment row.
 
-`PAYMENT` with `processor: check` inserts one row: `payment_type` `check`, `payment_label` `Check deposit` or `Check balance` from `purpose` (`deposit` or `balance`), `external_source` `mercury`, `external_id` the Mercury transaction id. The same `external_id` does not insert a second row. `check_number` is stored in `notes`. `stripe_account_id` is not required.
+`PAYMENT` with `processor: check` inserts one row: `payment_type` `check`, `payment_label` `Check deposit`, `Check balance`, or `Check partial payment` from `purpose` (`deposit`, `balance`, or `partial`), `external_source` `mercury`, `external_id` the Mercury transaction id. `progress` and `full` are rejected. The same `external_id` does not insert a second row. `check_number` is stored in `notes`. `stripe_account_id` is not required. A partial check is not capped or split.
 
 `PAYMENT_VOID` requires the payment id and a reason. It sets `amount` to 0, sets the label to the original label plus ` VOIDED` (or `VOIDED`), and appends a note with who, why, and when. The row is not deleted. `crm_receipt_payment_progress` recalculates `depositComplete`, `depositPaid`, `job.deposit_paid`, and the balance from the zero amount.
