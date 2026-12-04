@@ -192,6 +192,13 @@ export async function syncStripeFinance(db: SupabaseClient, budgetMs = 45000) {
           if (visited === (rows.data || []).length && visited < 10)
             state.requestAfter = null;
         } else if (stage === "composition") {
+          // Old checkpoints counted the payout debit against its own funding.
+          // Restart that page sequence rather than combining different formulas.
+          if (state.compositionVersion !== 2) {
+            state.compositionAfter = null;
+            state.compositionNet = 0;
+            state.compositionVersion = 2;
+          }
           let q = db
             .from("crm_stripe_objects")
             .select("*")
@@ -234,8 +241,13 @@ export async function syncStripeFinance(db: SupabaseClient, budgetMs = 45000) {
                 o,
                 payout.id,
               );
-              state.compositionNet =
-                Number(state.compositionNet || 0) + Number(o.net);
+              if (!Number.isSafeInteger(o.net))
+                throw new Error("Payout transaction net amount is invalid.");
+              // Keep the payout's own debit as evidence, but it is the transfer
+              // of these funds, not another constituent of the funding total.
+              if (!(o.type === "payout" && objectId(o.source) === payout.id))
+                state.compositionNet =
+                  Number(state.compositionNet || 0) + Number(o.net);
             }
             if (page.has_more) state.compositionAfter = page.data.at(-1)?.id;
             else {
@@ -248,6 +260,7 @@ export async function syncStripeFinance(db: SupabaseClient, budgetMs = 45000) {
                     ...payout.details,
                     composition_complete: exact,
                     composition_net_cents: net,
+                    composition_version: 2,
                     composition_checked_at: new Date().toISOString(),
                   },
                 })
