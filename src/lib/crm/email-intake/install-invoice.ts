@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   applyInstallationInvoiceCostOnly,
+  isMeasureOnlyInvoice,
   DEFAULT_INSTALLATION_INVOICE_MAILBOX,
   type ExtractedInstallationInvoice,
   type InstallationInvoiceCandidate
@@ -244,6 +245,8 @@ function quoteFromTarget(target: ResolvedIntakeTarget): IntakeQuote {
 
 export async function recordInstallationInvoice(db: SupabaseClient, input: unknown, target?: ResolvedIntakeTarget) {
   const payload = parseInstallInvoice(input);
+  if (isMeasureOnlyInvoice(`${payload.invoice.subject || ""}\n${payload.invoice.snippet || ""}`))
+    throw new IntakeError(422, "Technical measure invoice belongs in job expenses, not the installation invoice.");
   const quote = target ? quoteFromTarget(target) : await resolveIntakeQuote(db, payload);
   if (!SOLD_QUOTE_STATUSES.has(String(quote.status || ""))) {
     throw new IntakeError(422, "Installation invoices record against a sold quote.");

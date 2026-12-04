@@ -1,0 +1,15 @@
+# Owner distribution readiness
+
+The owner-only review in `/crm/stripe/` calls `GET /api/crm/owner-distributions/` and recomputes from current CRM evidence on every refresh. It does not create a payment, allocation, or bank transfer. The existing Ken 10% buyout ledger is unchanged.
+
+Readiness requires verified installation completion, final customer payment and bank-settlement reconciliation (including pre-Mercury deposits), an actual installation invoice, MTS receipt/settlement proof, final costs/expenses, complete processor fees, reconciled prior distributions, and a confirmed reserve policy. Return visits require a final charge or documented no-charge decision. Missing evidence is a hold with an explicit reason, never an assumed zero cost. Estimated installation costs and financial closure alone cannot unlock readiness.
+
+`costMeta.ownerDistributionAudit` on the authoritative bookkeeping entry stores audited evidence references, not new financial transactions. Its typed contract is `DistributionAudit` in `src/lib/crm/owner-distribution.ts`. Settlement evidence must identify the canonical invoice/payment and amount; a `sent` ACH is not proof MTS received payment. `costReview` must reconcile current COGS and expenses; `priorDistribution` requires an explicit reviewed amount, including zero. Add verified completion visits without replacing the original installation. Preserve before/after evidence in `crm_activity_events` and never guess a cross-contract return-visit allocation.
+
+Numeric `crm_settings` keys `owner_distribution_payoff_percent`, `owner_distribution_marketing_percent`, `owner_distribution_tax_percent`, and `owner_distribution_policy_confirmed=1` activate the confirmed rule. Leave confirmation unset while the CRM's 10% buyout and Banker's 5% payoff/3.5% marketing rules conflict. Tax bypass is a reserve decision, not a declaration that no tax is owed.
+
+Mercury webhook ingestion retains positive and negative transactions in service-role-only `crm_mercury_transactions`. This evidence does not mark vendor invoices paid. The event's `wake_status` records pending, accepted, failed, unconfigured, or not_applicable. Historical null status means unknown delivery. HTTP acceptance is not downstream processing. Failed or pending wakes are retained for review; automatic replay to a bot that can initiate ACH remains disabled until downstream idempotency and action authorization are established.
+
+The review covers linked 805 records. Cross-check MTS jobs/service reports for missing completions, measures mislabeled as installs, return visits, canceled visits, and incomplete links. Never substitute a scheduled date or payment date for actual installation. Source load failure returns unavailable, not an empty successful reconciliation.
+
+Deployment order: apply the additive bank-evidence migration before deploying the webhook change. It adds no triggers, external calls, or money movement. Historical backfill must preserve actual provider status and must not replay notifications.

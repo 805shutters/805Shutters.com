@@ -902,6 +902,12 @@ export function unrelatedInstallationMessage(subject: string) {
     || /(?:from: Sundance Window Coverings|Supabase Pte\. Ltd)/i.test(subject);
 }
 
+/** A measure is a separate job expense, even when MTS calls the document an invoice. */
+export function isMeasureOnlyInvoice(text: string) {
+  return /\b(?:technical\s+measure|measure(?:ment)?\s+(?:only|fee|visit))\b/i.test(text)
+    && !/\b(?:installation\s+(?:labor|charge|fee)|install\s+(?:labor|charge|fee))\b/i.test(text);
+}
+
 export function installationInvoiceTotal(text: string): number | null {
   // A remaining balance is not the installation expense. Do not guess from
   // amount-due labels or the largest dollar figure in an email.
@@ -1633,6 +1639,7 @@ export async function applyInstallationInvoiceCostOnly(
   message: GmailMessage,
   actorEmail?: string
 ) {
+  if (isMeasureOnlyInvoice(extraction.text)) throw new CrmAuthError(422, "Technical measure invoice belongs in job expenses, not the installation invoice.");
   if (!extraction.invoiceAmount || !extraction.invoiceNumber) throw new CrmAuthError(422, "Verified invoice total and number required.");
   const table = "crm_quote_bookkeeping_entries";
   let query = supabase.from(table).select("*");
@@ -1897,6 +1904,7 @@ export async function processInstallationInvoiceInbox(
         decision = { status: "error", reason: "Invoice attachment extraction failed: " + pdfExtraction.errors.join("; "), canApply: false };
       }
       if (options.costsOnly && unrelatedInstallationMessage(subject)) decision = { status: "skipped", reason: "This email is not an MTS installation invoice.", canApply: false };
+      if (extraction && isMeasureOnlyInvoice(extraction.text)) decision = { status: "needs_review", reason: "Technical measure invoice must be recorded as a separate job expense, not the final installation invoice.", canApply: false };
       const candidate = match.candidate;
       const candidateKey = candidate ? candidateIdentity(candidate) : null;
       let appliedAt: string | null = null;
