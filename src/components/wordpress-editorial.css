@@ -8,10 +8,10 @@
 .wp-studio .hero .home-hero-media { z-index: -2; }
 
 /* Reserve the fixed header's space before the first-screen content. */
-body:has(.home-editorial) .wp-studio .hero { padding-top: calc(var(--site-header-h, 215px) + 24px); }
+body:has(.home-editorial) .wp-studio .hero { min-height: calc(100svh - var(--financing-banner-height, 37px)); padding-top: calc(var(--site-header-h, 215px) + 24px); }
 body:has(.home-editorial) .wp-studio .hero h1 { font-size: clamp(42px, 5.4vw, 78px); max-width: 950px; }
 body:has(.home-editorial) .wp-studio .hero .proof-line { margin-top: 20px; font-size: 15px; line-height: 1.5; max-width: 54ch; }
 @media(max-width:620px) {
-  body:has(.home-editorial) .wp-studio .hero { padding-top: calc(var(--site-header-h, 148px) + 24px); }
+  body:has(.home-editorial) .wp-studio .hero { min-height: 100svh; padding-top: calc(var(--site-header-h, 148px) + 24px); }
   body:has(.home-editorial) .wp-studio .hero h1 { font-size: clamp(38px, 10vw, 58px); }
 }

@@ -5,14 +5,16 @@ import { mobileHomeHeroSlides, residentialHomeHeroSlides } from "./home-hero-sli
 import published from "../../content/wordpress/published.json";
 
 describe("restored homepage photo stack", () => {
-  it("replaces only the lead photo and preserves the live editorial copy and project section", () => {
+  it("replaces only the lead photo and preserves the live editorial copy and consultation section", () => {
     const hero = splitEditorialHero(published["/"].html)!;
     expect(hero).not.toBeNull();
     expect(hero.content).toContain("Keep the morning light");
     expect(hero.content).toContain("/book-consultation/");
     expect(hero.content).not.toContain("recent-two-story-arch-plantation-shutters-wide.jpg");
-    expect(hero.remainder).toContain("bay-window-plantation-shutters-angle-wide.jpg");
-    expect(hero.remainder).toContain("kitchen-roman-shade-lowered-wide.jpg");
+    expect(hero.remainder).toContain("See the options in your own light.");
+    expect(hero.remainder).not.toContain("Two windows, two approaches");
+    expect(hero.remainder).not.toContain("Follow the bay");
+    expect(hero.remainder).not.toContain("Soften the kitchen light");
   });
   it("leaves other editorial layouts alone", () => {
     expect(splitEditorialHero('<div class="collection"><figure><img src="project.jpg"></figure></div>')).toBeNull();
