@@ -4,6 +4,9 @@
 
 .wp-article{max-width:78ch;line-height:1.65}.wp-article h2{margin:2rem 0 .6rem}.wp-article h2:first-child{margin-top:0}.wp-article p,.wp-article ul{margin:0 0 1.05rem}.wp-article a{text-decoration:underline;text-underline-offset:.18em}.wp-article img{max-width:100%;height:auto}
 
+/* Keep the restored photo stack behind the existing hero overlay and copy. */
+.wp-studio .hero .home-hero-media { z-index: -2; }
+
 /* Reserve the fixed header's space before the first-screen content. */
 body:has(.home-editorial) .wp-studio .hero { padding-top: calc(var(--site-header-h, 215px) + 24px); }
 body:has(.home-editorial) .wp-studio .hero h1 { font-size: clamp(42px, 5.4vw, 78px); max-width: 950px; }
