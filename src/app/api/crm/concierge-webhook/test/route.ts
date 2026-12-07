@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { buildConciergeTestPayload, postConciergeWebhook } from "@/lib/crm/concierge-appointment-webhook";
 import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
@@ -11,7 +12,7 @@ export async function POST(request: NextRequest) {
   if (quoterDenied) return quoterDenied;
   if (
     !process.env.CRON_SECRET ||
-    request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`
+    !bearerSecretMatches(request.headers.get("authorization"), process.env.CRON_SECRET)
   ) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }

@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 import { processCustomerSignedContractEmailOutbox } from "@/lib/crm/customer-signed-contract-email";
@@ -11,7 +12,7 @@ export async function GET(request: NextRequest) {
   const readOnly = request.nextUrl.searchParams.get("dryRun") === "1" || ["health", "readiness"].includes(request.nextUrl.searchParams.get("check") || "");
   const token = request.headers.get("authorization");
   const authorized = [process.env.CRON_SECRET, ...(readOnly ? [process.env.APPOINTMENT_REMINDER_CRON_SECRET] : [])]
-    .some(secret => Boolean(secret) && token === `Bearer ${secret}`);
+    .some(secret => Boolean(secret) && bearerSecretMatches(token, secret));
   if (!authorized) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   const db = getSupabaseServiceClient();
   if (!db) return NextResponse.json({ message: "Customer email service unavailable" }, { status: 503 });

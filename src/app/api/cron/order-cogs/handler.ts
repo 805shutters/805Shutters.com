@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { observeIntegration } from "@/lib/crm/integration-health";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
@@ -63,7 +64,7 @@ const defaultDependencies: OrderCogsCronDependencies = {
 function requireCronAccess(request: NextRequest, env: OrderCogsCronDependencies["env"]) {
   const secrets = [env.ORDER_COGS_CRON_SECRET, env.CRON_SECRET].filter(Boolean);
   if (!secrets.length) throw new CrmAuthError(503, "Order COGS cron secret is not configured.");
-  if (!secrets.some(secret => request.headers.get("authorization") === `Bearer ${secret}`)) {
+  if (!secrets.some(secret => bearerSecretMatches(request.headers.get("authorization"), secret))) {
     throw new CrmAuthError(401, "Order COGS cron is not authorized.");
   }
 }

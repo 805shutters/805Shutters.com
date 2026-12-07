@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import { sendEmail, type EmailResult } from "@/lib/notify/email";
 import { paymentPersonLabel } from "@/lib/crm/partner-payments";
 import type { CrmPaymentPerson } from "@/lib/crm/types";
@@ -57,7 +58,7 @@ function shortDate(value: string | null | undefined) {
 }
 
 function fileDate(value: string | null | undefined) {
-  const raw = value?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const raw = value?.slice(0, 10) || businessToday();
   return raw.replace(/[^0-9-]/g, "");
 }
 

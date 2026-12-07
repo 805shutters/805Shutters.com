@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { observeIntegration } from "@/lib/crm/integration-health";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 import { NextRequest, NextResponse } from "next/server";
@@ -49,7 +50,7 @@ function requireCronAccess(request: NextRequest, env: CronEnvironment) {
     throw new CrmAuthError(503, "MTS completed-report cron secret is not configured.");
   }
 
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "MTS completed-report cron is not authorized.");
   }
 }

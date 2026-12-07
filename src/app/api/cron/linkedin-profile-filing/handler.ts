@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { get805GmailAccessToken } from "@/lib/crm/installation-invoices";
@@ -49,7 +50,7 @@ function requireCronAccess(request: NextRequest, env: CronEnvironment) {
     env.INSTALLATION_INVOICE_CRON_SECRET ||
     env.CRON_SECRET;
   if (!secret) throw new CrmAuthError(503, "LinkedIn profile filing cron secret is not configured.");
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "LinkedIn profile filing cron is not authorized.");
   }
 }

@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import {CrmAuthError} from './auth';
 import { isMikeAlertRecipient } from "@/lib/notify/owner-alert-routing";
 // In-house payment plan ("805 House Plan"): 0% interest, 50% deposit up front,
@@ -88,7 +89,7 @@ export function scheduleDueDates(anchorDate: string, count: number): string[] {
 }
 
 function todayIso(now: Date = new Date()) {
-  return now.toISOString().slice(0, 10);
+  return businessToday(now);
 }
 
 function shopSmsNumbers(): string[] {

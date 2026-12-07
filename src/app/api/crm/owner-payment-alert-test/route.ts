@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { OWNER_PAYMENT_ALERT_TEST_CONFIRM, OWNER_PAYMENT_ALERT_TO, sendOwnerPaymentAlertSmoke } from "@/lib/crm/owner-payment-alert";
 import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
@@ -14,7 +15,7 @@ export const maxDuration = 30;
 export async function POST(request: NextRequest) {
   const quoterDenied = quoterServiceGuard(request);
   if (quoterDenied) return quoterDenied;
-  if (!process.env.CRON_SECRET || request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET || !bearerSecretMatches(request.headers.get("authorization"), process.env.CRON_SECRET)) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
   let body: { confirm?: unknown; idempotencyKey?: unknown };

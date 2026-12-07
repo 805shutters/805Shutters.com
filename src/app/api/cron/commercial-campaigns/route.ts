@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { runCommercialCampaigns } from "@/lib/crm/commercial-campaigns";
@@ -9,7 +10,7 @@ export const runtime = "nodejs";
 function requireCronAccess(request: NextRequest) {
   const secret = process.env.FOLLOW_UP_CRON_SECRET || process.env.CRON_SECRET;
   if (!secret) return;
-  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "Commercial campaign cron is not authorized.");
   }
 }

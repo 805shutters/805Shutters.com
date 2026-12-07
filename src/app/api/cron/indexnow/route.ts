@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { buildSitemapEntries } from "@/lib/sitemap-xml";
 import { site } from "@/lib/site-data";
@@ -13,7 +14,7 @@ const INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow";
 function requireCronAccess(request: NextRequest) {
   const secret = process.env.CRON_SECRET;
   if (!secret) return true;
-  return request.headers.get("authorization") === `Bearer ${secret}`;
+  return bearerSecretMatches(request.headers.get("authorization"), secret);
 }
 
 async function run(request: NextRequest) {

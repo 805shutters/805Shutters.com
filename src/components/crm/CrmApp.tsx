@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 const StripeFinanceWorkspace = dynamic(() => import("./StripeFinanceWorkspace").then(module => module.StripeFinanceWorkspace));
 const InHousePayments = dynamic(() => import("./InHousePayments").then(module => module.InHousePayments));
 
+import { businessToday } from "@/lib/crm/business-date";
 import { readCrmResponse } from "@/lib/crm/client-response";
 import { createInFlightRequests } from "@/lib/crm/in-flight-requests";
 import type { ActiveJobsSnapshot } from "@/lib/crm/active-jobs";
@@ -318,7 +319,8 @@ const calendarViewOptions: Array<{ value: CalendarView; label: string }> = [
   { value: "month", label: "Month" }
 ];
 function todayInputValue() {
-  return new Date().toISOString().slice(0, 10);
+  // Pacific business day. The UTC date is already tomorrow after 4 PM Pacific.
+  return businessToday();
 }
 
 function lastDayOfMonthInputValue() {
@@ -364,11 +366,13 @@ function paymentTypeDefault(type: CrmBookkeepingPaymentType | null | undefined, 
 
 function formatShortDate(value: string | null | undefined) {
   if (!value) return "Open";
+  // A date-only value has no time zone. Anchor it at local noon so it does
+  // not shift to the previous day west of UTC.
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     year: "2-digit"
-  }).format(new Date(value));
+  }).format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00` : value));
 }
 
 function dateSortValue(value: string | null | undefined) {

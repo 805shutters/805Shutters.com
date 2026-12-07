@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAllowedCrmEmails } from "@/lib/crm/auth";
+import { getAllowedCrmEmails, requireCrmUser } from "@/lib/crm/auth";
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
 import { getCrmGoogleOAuthStatus } from "@/lib/crm/oauth";
 import { isGoogleCalendarSyncConfigured } from "@/lib/google/calendar";
@@ -51,9 +52,27 @@ function getCanonicalSiteOrigin(request: NextRequest) {
   return request.nextUrl.origin;
 }
 
+async function canReadHealthDetail(request: NextRequest) {
+  if (process.env.NODE_ENV !== "production") return true;
+  if (bearerSecretMatches(request.headers.get("authorization"), process.env.CRON_SECRET)) return true;
+  try {
+    await requireCrmUser(request);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(request: NextRequest) {
   const quoterDenied = quoterServiceGuard(request);
   if (quoterDenied) return quoterDenied;
+
+  // The detailed report names the database host and tables and runs about 30
+  // queries. In production only staff or the cron secret may read it; anyone
+  // else gets a bare liveness answer that touches no data.
+  if (!(await canReadHealthDetail(request))) {
+    return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+  }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";

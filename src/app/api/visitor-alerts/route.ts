@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { sendTelegramMessage } from "@/lib/notify/telegram";
 import { isPublicFacingPath } from "@/lib/public-activity";
@@ -165,7 +166,7 @@ function parseViewedAt(value: unknown) {
 
 function hasCronAccess(request: NextRequest) {
   const secret = process.env.VISITOR_ALERTS_CRON_SECRET || process.env.CRON_SECRET;
-  return Boolean(secret && request.headers.get("authorization") === `Bearer ${secret}`);
+  return Boolean(secret && bearerSecretMatches(request.headers.get("authorization"), secret));
 }
 
 function cleanString(value: unknown, maxLength: number) {

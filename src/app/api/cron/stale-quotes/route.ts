@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { runStaleQuoteNudges } from "@/lib/crm/follow-ups";
@@ -9,7 +10,7 @@ function requireCronAccess(request: NextRequest) {
   const secret = process.env.FOLLOW_UP_CRON_SECRET || process.env.CRON_SECRET;
   if (!secret) return;
   const authorization = request.headers.get("authorization") || "";
-  if (authorization !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(authorization, secret)) {
     throw new CrmAuthError(401, "Stale-quotes cron is not authorized.");
   }
 }

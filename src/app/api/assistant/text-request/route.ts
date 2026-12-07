@@ -151,11 +151,17 @@ export async function POST(request: NextRequest) {
   const staffSmsSent = staffResults.some((result) => result.sent);
 
   if (staffSmsSent) {
-    // Best-effort confirmation back to the visitor; ignore failures.
-    void sendSms({
-      to: phone,
-      body: "Thanks for reaching out to 805 Shutters! We received your question and will text you back shortly. - 805 Shutters, (805) 806-9344"
-    });
+    // Best-effort confirmation back to the visitor; ignore failures. Await it:
+    // a serverless function can be frozen once the response is returned, which
+    // would drop an unawaited send.
+    try {
+      await sendSms({
+        to: phone,
+        body: "Thanks for reaching out to 805 Shutters! We received your question and will text you back shortly. - 805 Shutters, (805) 806-9344"
+      });
+    } catch (error) {
+      console.error("Ask 805 confirmation text failed", error instanceof Error ? error.message : error);
+    }
   }
 
   if (process.env.LEAD_WEBHOOK_URL) {

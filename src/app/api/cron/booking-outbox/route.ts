@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 import { processBookingOutbox } from "@/lib/booking/delivery";
@@ -6,7 +7,7 @@ export const runtime = "nodejs";
 export async function GET(request: NextRequest) {
   if (
     !process.env.CRON_SECRET ||
-    request.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`
+    !bearerSecretMatches(request.headers.get("authorization"), process.env.CRON_SECRET)
   )
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   const supabase = getSupabaseServiceClient();

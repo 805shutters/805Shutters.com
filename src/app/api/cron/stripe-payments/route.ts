@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceClient } from "@/lib/supabase-server";
 import { syncStripeFinance } from "@/lib/crm/stripe-finance";
@@ -8,7 +9,7 @@ export async function GET(request: NextRequest) {
   try {
     const secret =
       process.env.STRIPE_PAYMENT_CRON_SECRET || process.env.CRON_SECRET;
-    if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`)
+    if (!secret || !bearerSecretMatches(request.headers.get("authorization"), secret))
       throw new CrmAuthError(401, "Recovery is not authorized.");
     if (process.env.STRIPE_SYNC_ENABLED !== "true")
       return NextResponse.json({ status: "disabled" });
