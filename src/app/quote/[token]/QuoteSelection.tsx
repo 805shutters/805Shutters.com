@@ -83,9 +83,6 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
   const [copiedPayment, setCopiedPayment] = useState<"zelle" | null>(null);
   const [copyFailed, setCopyFailed] = useState<"zelle" | null>(null);
   const [signedNow, setSignedNow] = useState(false);
-  const signatureSection = useRef<HTMLElement>(null);
-  const paymentButton = useRef<HTMLButtonElement>(null);
-  const paymentError = useRef<HTMLParagraphElement>(null);
   const checkoutPending = useRef(false);
   const reqId = useRef(0);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,16 +90,6 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
   useEffect(() => () => {
     if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
   }, []);
-
-  useEffect(() => {
-    if (!signedNow) return;
-    paymentButton.current?.scrollIntoView({ block: "nearest" });
-    paymentButton.current?.focus({ preventScroll: true });
-  }, [signedNow]);
-
-  useEffect(() => {
-    if (cardMessage) paymentError.current?.scrollIntoView({ block: "nearest" });
-  }, [cardMessage]);
 
   useEffect(() => {
     const id = ++reqId.current;
@@ -169,13 +156,6 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
 
   async function startCardCheckout(type: QuotePaymentType, installmentId?: string) {
     if (checkoutPending.current || actionBlocked || selectionEmpty) return;
-    // The server requires a saved signature. Guide the customer to that step
-    // instead of presenting a payment action that can only return a conflict.
-    if (!contractSigned) {
-      signatureSection.current?.scrollIntoView({ block: "start" });
-      signatureSection.current?.focus({ preventScroll: true });
-      return;
-    }
     checkoutPending.current = true;
     setCardMessage(null);
     setCardBusy(type);
@@ -354,8 +334,6 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
             {canSign || signedNow ? (
               <section
                 id="sign-contract"
-                ref={signatureSection}
-                tabIndex={-1}
                 className={styles.actionSection}
                 aria-label={signedNow ? "Contract signed" : undefined}
                 aria-labelledby={signedNow ? undefined : "sign-contract-heading"}
@@ -383,7 +361,7 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
                         selectedLineIds={selectedLineIds}
                         formId={signatureFormId}
                         onConsentChange={setConsented}
-                        onSigned={() => { setCardMessage(null); setSignedNow(true); }}
+                        onSigned={() => setSignedNow(true)}
                         onBusyChange={setSigningBusy}
                         disabled={actionBlocked}
                         placement="top"
@@ -414,17 +392,15 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
                       <span>{paymentLabel}</span>
                       <strong>{money(paymentAmount)}</strong>
                     </div>
-                    {!contractSigned ? <p className={styles.actionNotice}>Sign the contract above first. Card checkout opens after your signature is saved.</p> : null}
                     <button
-                      ref={paymentButton}
                       type="button"
                       className={styles.cardPaymentButton}
-                      disabled={cardBusy !== null || selectionEmpty || actionBlocked || (!contractSigned && !canSign)}
+                      disabled={cardBusy !== null || selectionEmpty || actionBlocked}
                       onClick={() => startCardCheckout(paymentType)}
                     >
-                      {cardBusy === paymentType ? "Opening secure card checkout…" : !contractSigned ? "Sign contract to pay by card" : `Pay ${paymentType} with card`}
+                      {cardBusy === paymentType ? "Opening secure card checkout…" : `Pay ${paymentType} with card`}
                     </button>
-                    {cardMessage ? <p ref={paymentError} role="alert" className={styles.paymentError}>{cardMessage}</p> : null}
+                    {cardMessage ? <p role="alert" className={styles.paymentError}>{cardMessage}</p> : null}
                     <div className={styles.peerPayments}>
                       <div className={styles.peerPaymentDetails} aria-live="polite">
                         <button

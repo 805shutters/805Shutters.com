@@ -81,7 +81,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await page.screenshot({ path: `output/signing-audit/selection-${viewport.width}.png`, fullPage: true });
     });
 
-    test("guides payment to signing, then opens card checkout only after signature confirmation", async ({ page }) => {
+    test("preserves the original payment control and server signing prerequisite", async ({ page }) => {
       const requests: string[] = [];
       await page.route("**/api/quote/*/accept", route => {
         requests.push("signature");
@@ -89,23 +89,24 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       });
       await page.route("**/api/quote/*/checkout", route => {
         requests.push("checkout");
+        if (!requests.includes("signature")) return route.fulfill({ status: 409, json: { message: "Sign the contract before paying." } });
         expect(route.request().postDataJSON()).toEqual({ paymentType: "deposit" });
         return route.fulfill({ json: { url: "https://checkout.example.invalid/synthetic" } });
       });
       await page.route("https://checkout.example.invalid/synthetic", route => route.fulfill({ body: "Synthetic card checkout" }));
       await page.goto(url);
-      await page.getByRole("button", { name: "Sign contract to pay by card" }).click();
-      expect(requests).toEqual([]);
-      await expect(page.locator("#sign-contract")).toBeFocused();
-      await expect(page.getByText("Your name above is your typed signature. No drawing is required.")).toBeInViewport();
+      await expect(page.getByText("Enter your full legal name, then type or draw your signature to approve the total shown on this contract.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Sign contract to pay by card" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Pay deposit with card" }).click();
+      expect(requests).toEqual(["checkout"]);
+      await expect(page.getByRole("alert")).toHaveText("Sign the contract before paying.");
       await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
       await page.getByRole("button", { name: "Sign & approve" }).click();
       const pay = page.getByRole("button", { name: "Pay deposit with card" });
-      await expect(pay).toBeFocused();
-      await expect(pay).toBeInViewport({ ratio: 1 });
+      await expect(pay).toBeEnabled();
       await pay.click();
       await expect(page).toHaveURL("https://checkout.example.invalid/synthetic");
-      expect(requests).toEqual(["signature", "checkout"]);
+      expect(requests).toEqual(["checkout", "signature", "checkout"]);
     });
 
     test("shows checkout errors and supports retry without signing again", async ({ page }) => {
@@ -123,7 +124,6 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       const pay = page.getByRole("button", { name: "Pay deposit with card" });
       await pay.click();
       await expect(page.getByRole("alert")).toHaveText("Could not start secure checkout.");
-      await expect(page.getByRole("alert")).toBeInViewport();
       await pay.click();
       await expect(page.getByRole("alert")).toContainText("Check your connection and try again");
       await expect(pay).toBeEnabled();
@@ -202,5 +202,6 @@ test("accepts a mouse-drawn signature in a short desktop window", async ({ page 
   await page.mouse.up();
   await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
   await page.getByRole("button", { name: "Sign & approve" }).click();
-  await expect(page.getByRole("button", { name: "Pay deposit with card" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Sign & approve" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pay deposit with card" })).toBeEnabled();
 });

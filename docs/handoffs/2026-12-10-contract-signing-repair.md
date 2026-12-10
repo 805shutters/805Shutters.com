@@ -25,3 +25,9 @@ Diagnose the reported Mac signing/payment failure and release a verified repair.
 - [x] Inspected local short-desktop and mobile controls; unsigned card action focuses the signature section.
 - [ ] Review scoped diff, commit/push, deploy project 805, verify production domain and customer record preservation.
 - [ ] Customer retry is needed to confirm the original device-specific symptom is resolved; do not claim it was reproduced.
+
+## Owner correction: preserve the original experience
+- Mike rejected the changed signing guidance and payment-button behavior and requested the same experience as before. This supersedes the earlier guidance changes.
+- Restored the original signing text, original Pay deposit with card label, original card action, and original focus/scroll behavior. The signature form is byte-for-byte identical to the pre-repair source.
+- Retained only checkout duplicate-request protection, timeout recovery, robust invalid-response handling, and accessible error announcement. Server signing prerequisites, consent, totals, and payment destinations are unchanged.
+- Adjusted synthetic browser checks to verify the original controls and server prerequisite, plus signed checkout, retry, timeout, and typed/drawn signatures. All 42 Chromium/WebKit browser checks and 31 rendering tests passed. Full release validation and publication pending.
