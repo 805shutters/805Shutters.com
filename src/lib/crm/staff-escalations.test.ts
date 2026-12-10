@@ -69,7 +69,6 @@ it("guards the real route and schedules an hourly trailing-slash URL", async () 
     { path: "/api/cron/google-contacts/", schedule: "*/5 * * * *" },
     { path: "/api/cron/indexnow", schedule: "45 18 * * 1" },
     { path: "/api/cron/booking-outbox/", schedule: "* * * * *" },
-    { path: "/api/cron/concierge-appointments/", schedule: "*/2 * * * *" },
     { path: "/api/cron/installer-delivery/", schedule: "*/3 * * * *" },
     { path: "/api/cron/customer-signed-contract-email/", schedule: "*/3 * * * *" },
     { path: "/api/cron/in-house-payments/", schedule: "17 * * * *" },

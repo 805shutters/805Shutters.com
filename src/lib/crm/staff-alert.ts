@@ -194,7 +194,7 @@ export function isCustomerEmailEvent(eventType: string): boolean {
 }
 
 /**
- * Concierge empty-result alerts. `specialist_empty` and `specialist no result`
+ * Specialist empty-result alerts. `specialist_empty` and `specialist no result`
  * are the same family. Sale, sold, signed, signing, signature, and accepted
  * tokens stay rejected even if they are written next to these words.
  */
