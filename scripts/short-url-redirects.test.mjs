@@ -70,3 +70,14 @@ test("Mercury's exact non-slash endpoint reaches proxy for method-specific handl
   const slashRule = compiled.find((route) => route.destination === "/:notfile/");
   assert.equal(new RegExp(slashRule.regex).test("/api/webhooks/mercury"), false);
 });
+
+test("bot pay-link reaches its handler with or without a trailing slash", () => {
+  const slashRule = compiled.find((route) => route.destination === "/:notfile/");
+  const matches = (path) => compiled.some((route) => !route.has && new RegExp(route.regex).test(path));
+  assert.equal(new RegExp(slashRule.regex).test("/api/bot/pay-link"), false);
+  assert.equal(matches("/api/bot/pay-link"), false);
+  assert.equal(matches("/api/bot/pay-link/"), false);
+  assert.equal(new RegExp(slashRule.regex).test("/api/bot/pay-link-extra"), true);
+  assert.equal(new RegExp(slashRule.regex).test("/api/bot/other"), true);
+  assert.equal(new RegExp(slashRule.regex).test("/api/webhooks/mercury"), false);
+});
