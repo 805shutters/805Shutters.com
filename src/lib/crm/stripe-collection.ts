@@ -27,8 +27,31 @@ export type RequestRow = {
   session_id: string | null;
   payment_intent_id: string | null;
   url: string | null;
+  expires_at?: string | null;
   created_at: string;
 };
+
+const SQUARE_HOLD =
+  "Existing Square requests require verified retirement or resolution before Stripe collection.";
+
+/** Bot pay-link passes this so a Square hold is refused and nothing is retired. */
+export class LegacySquareHoldError extends Error {
+  readonly code = "legacy_square_hold" as const;
+
+  constructor() {
+    super("legacy_square_hold");
+    this.name = "LegacySquareHoldError";
+  }
+}
+
+export type StripePaymentLink = SquarePaymentLink & {
+  reused?: boolean;
+  expiresAt?: string | null;
+};
+
+function isSquareHold(error: { code?: string; message?: string } | null | undefined) {
+  return error?.code === "P0001" && error.message === SQUARE_HOLD;
+}
 
 /** Reservation happens before checkout creation or delivery. Expose only known business errors. */
 export function stripeReservationError(error: { code?: string; message?: string }) {
@@ -214,8 +237,8 @@ export async function synchronizeStripeRequest(
 }
 export async function createStripePaymentLink(
   db: SupabaseClient,
-  input: SquarePaymentLinkInput,
-): Promise<SquarePaymentLink> {
+  input: SquarePaymentLinkInput & { legacySquare?: "refuse" },
+): Promise<StripePaymentLink> {
   const config = await verifyStripeAccount(true);
   if (
     !Number.isSafeInteger(input.amountCents) ||
@@ -248,7 +271,11 @@ export async function createStripePaymentLink(
     p_fingerprint: fingerprint,
   };
   let reserved = await db.rpc("reserve_stripe_request", reservation);
-  if (config.livemode && reserved.error?.code === "P0001" && reserved.error.message === "Existing Square requests require verified retirement or resolution before Stripe collection.") {
+  // Staff collection still retires a live Square hold. The bot passes refuse and must not.
+  if (isSquareHold(reserved.error) && input.legacySquare === "refuse") {
+    throw new LegacySquareHoldError();
+  }
+  if (config.livemode && isSquareHold(reserved.error)) {
     await retireLegacySquareRequests(db, { quoteId: input.quoteId, bookkeepingEntryId: input.bookkeepingEntryId, jobId: input.jobId });
     // Re-read the live ledger and acquire the normal reservation after retirement.
     reserved = await db.rpc("reserve_stripe_request", reservation);
@@ -266,6 +293,8 @@ export async function createStripePaymentLink(
         orderId: row.session_id!,
         provider: "stripe",
         requestId: row.id,
+        reused: true,
+        expiresAt: row.expires_at ?? null,
       };
     throw new Error(
       "This request has closed or needs reconciliation. Refresh the balance before creating another.",
@@ -303,11 +332,12 @@ export async function createStripePaymentLink(
     session.livemode !== config.livemode
   )
     throw new Error("Unexpected Stripe checkout response.");
+  const expiresAt = new Date(Number(session.expires_at) * 1000).toISOString();
   await update(db, row.id, {
     session_id: session.id,
     url: session.url,
     status: "open",
-    expires_at: new Date(Number(session.expires_at) * 1000).toISOString(),
+    expires_at: expiresAt,
   });
   return {
     id: session.id,
@@ -315,6 +345,8 @@ export async function createStripePaymentLink(
     orderId: session.id,
     provider: "stripe",
     requestId: row.id,
+    reused: false,
+    expiresAt,
   };
 }
 export async function retireStripePaymentLink(db: SupabaseClient, id: string) {
