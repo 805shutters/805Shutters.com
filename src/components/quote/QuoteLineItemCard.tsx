@@ -28,12 +28,15 @@ type Props = {
   actions?: ReactNode;
   selection?: ReactNode;
   notice?: ReactNode;
+  /** Customer contracts omit the internal catch-all box. Staff review can keep it. */
+  audience?: "customer" | "internal";
 };
 
 /** Shared staff/customer presentation. All money and mutations belong to the caller. */
 export function QuoteLineItemCard({
   lineNumber, room, productType: savedProductType, optionLabel, styleName = "", options = [], valanceArtId, frameProfileId,
   price, priceLabel = "Item total", pricing, quantity = 1, dimensions, illustrationGeometry, actions, selection, notice,
+  audience = "customer",
 }: Props) {
   const productType = contractSketchProduct(savedProductType, options);
   const headingId = useId();
@@ -68,7 +71,7 @@ export function QuoteLineItemCard({
         </div>
       </header>
       <div className={styles.anatomy}>
-        <ContractAnatomy productType={productType} room={room} options={options} styleName={styleName}
+        <ContractAnatomy productType={productType} room={room} options={options} styleName={styleName} audience={audience}
           width={width} quantity={quantity} valanceArtId={valanceArtId} frameProfileId={frameProfileId}
           illustrationGeometry={illustrationGeometry ?? shutterGeometryFromDimensions(dimensions, options)}
           showHeader={false} layout="grouped" lineRouting="around" summaryStyle="current"

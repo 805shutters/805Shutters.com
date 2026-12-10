@@ -6,7 +6,7 @@ import { OFFICIAL_SKETCH_CATEGORIES, OFFICIAL_FRENCH_DOOR_SKETCH, OFFICIAL_SPECI
 import { SPECIALTY_SHUTTER_SKETCHES } from './specialty-shutter-illustrations';
 import { ContractProductIllustration } from '@/components/quote/ContractProductIllustration';
 import { QuoteLineItemCard } from '@/components/quote/QuoteLineItemCard';
-import { contractAnatomy } from './contract-anatomy';
+import { contractAnatomy, customerContractDetailVisible } from './contract-anatomy';
 
 describe('saved official sketch catalog', () => {
   it('keeps every category and all 52 specialty profiles as durable local artwork', () => {
@@ -34,7 +34,12 @@ describe('saved official sketch catalog', () => {
     const html=renderToStaticMarkup(createElement(QuoteLineItemCard,{lineNumber:1,room:'French Door (replacement panel)',productType:'Shutters',options,price:'$743.00',quantity:1,dimensions:'25" W × 78" H'}));
     expect(html).toContain(OFFICIAL_FRENCH_DOOR_SKETCH.src);
     expect(html).toContain('$743.00');
-    for(const detail of specifications)expect(html).toContain(detail.value.replaceAll('"','&quot;'));
+    for(const detail of specifications.filter(customerContractDetailVisible))expect(html).toContain(detail.value.replaceAll('"','&quot;'));
+    expect(html).not.toContain('Sqft Rate');
+    expect(html).not.toContain('Additional details');
+    const staff=renderToStaticMarkup(createElement(QuoteLineItemCard,{audience:'internal',lineNumber:1,room:'French Door (replacement panel)',productType:'Shutters',options,price:'$743.00',quantity:1,dimensions:'25" W × 78" H'}));
+    expect(staff).toContain('Sqft Rate');
+    expect(staff).toContain('36');
     expect(html).not.toContain('Type A');
     expect(options).toEqual(before);
   });

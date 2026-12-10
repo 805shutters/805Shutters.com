@@ -274,6 +274,7 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
                   {configurations.map((configuration, configurationIndex) => (
                     <QuoteLineItemCard
                       key={configuration.id}
+                      audience="customer"
                       lineNumber={lineIndex + 1}
                       room={line.room}
                       productType={configuration.productName}

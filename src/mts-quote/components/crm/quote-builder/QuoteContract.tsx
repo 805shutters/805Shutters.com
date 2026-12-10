@@ -1041,6 +1041,7 @@ export function QuoteContract({
                       </Button>
                     </div>
                     {itemDesigns.length === 0 ? <QuoteLineItemCard
+                      audience="customer"
                       lineNumber={itemIndex + 1} room={item.room_name} productType={item.product_type}
                       price={formatCurrency(itemTotal)} pricing={linePricing.get(item.id)} quantity={item.quantity} dimensions={itemDimensions}
                       notice={!itemDimensions ? "Size missing - add in Builder" : undefined}
@@ -1049,6 +1050,7 @@ export function QuoteContract({
                       const options = getQuoteDesignDetails(design).map((detail) => `${detail.label}: ${detail.value}`);
                       return <QuoteLineItemCard
                         key={design.id}
+                        audience="customer"
                         lineNumber={itemIndex + 1} room={item.room_name}
                         productType={design.product_type || item.product_type}
                         optionLabel={design.variant || "A"}

@@ -2,7 +2,8 @@
 import { contractSketchProduct } from '@/lib/quote/contract-product-family';
 import { flushSync } from 'react-dom';
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { contractAnatomyLabels, anatomySelectionGroup, ANATOMY_SELECTION_GROUPS, isFinishDetail } from '@/lib/quote/contract-anatomy';
+import { contractAnatomyLabels, anatomySelectionGroup, ANATOMY_SELECTION_GROUPS, customerContractOptions, isFinishDetail } from '@/lib/quote/contract-anatomy';
+import { isContractInternalCatchAll } from '@/lib/quote/customer-option-visibility';
 import { customerQuoteProductName } from '@/lib/crm/customer-quote-branding';
 import { shutterIllustrationGeometry, type ShutterIllustrationGeometry } from '@/lib/quote/shutter-illustration-geometry';
 import { shutterDetailTarget } from '@/lib/quote/shutter-anatomy-targets';
@@ -14,11 +15,18 @@ import { anatomyLeaderPath, exteriorLeaderPoints, roundedLeaderPath, type Anatom
 
 export type AnatomyLayout = 'compact' | 'centered' | 'bordered' | 'classic' | 'grouped';
 export type AnatomySummaryStyle = 'current' | 'recap' | 'numbered' | 'cards' | 'strip' | 'grid' | 'legend';
-export type ContractAnatomyProps = { productType: string; room: string; options: readonly string[]; styleName?: string; width?: number; height?: number; quantity?: number; valanceArtId?: string | null; frameProfileId?: string | null; layout?: AnatomyLayout; lineRouting?:AnatomyLineRouting; summaryStyle?:AnatomySummaryStyle; illustrationGeometry?: ShutterIllustrationGeometry; showHeader?: boolean; afterIllustration?: ReactNode };
+export type ContractAnatomyProps = { productType: string; room: string; options: readonly string[]; styleName?: string; width?: number; height?: number; quantity?: number; valanceArtId?: string | null; frameProfileId?: string | null; layout?: AnatomyLayout; lineRouting?:AnatomyLineRouting; summaryStyle?:AnatomySummaryStyle; illustrationGeometry?: ShutterIllustrationGeometry; showHeader?: boolean; afterIllustration?: ReactNode; audience?: 'customer' | 'internal' };
 /** Shared, read-only presentation. The caller owns selections and order validity. */
-export function ContractAnatomy({ productType: savedProductType, room, options, styleName, width, height, quantity = 1, valanceArtId, frameProfileId, illustrationGeometry, layout = 'centered', lineRouting='around',summaryStyle='current', showHeader=true, afterIllustration }: ContractAnatomyProps) {
+export function ContractAnatomy({ productType: savedProductType, room, options, styleName, width, height, quantity = 1, valanceArtId, frameProfileId, illustrationGeometry, layout = 'centered', lineRouting='around',summaryStyle='current', showHeader=true, afterIllustration, audience = 'internal' }: ContractAnatomyProps) {
   const productType = contractSketchProduct(savedProductType, options);
-  const model = useMemo(() => contractAnatomyLabels(productType, options, styleName, layout), [productType, options, styleName, layout]);
+  const labelOptions = audience === 'customer' ? customerContractOptions(options) : options;
+  // Keep sketch inputs such as imported Configuration. Drop only the internal strings.
+  const artOptions = audience === 'customer' ? options.filter(option => {
+    const separator = option.indexOf(':');
+    const label = separator < 0 ? option : option.slice(0, separator);
+    return !isContractInternalCatchAll(label || option);
+  }) : options;
+  const model = useMemo(() => contractAnatomyLabels(productType, labelOptions, styleName, layout, audience), [productType, labelOptions, styleName, layout, audience]);
   const frameProfile = frameProfileId === undefined ? shutterFrameProfile(productType, options, styleName) : shutterFrameArtwork(frameProfileId);
   const finishDetails = model.specifications.filter(isFinishDetail);
   const visibleCalloutDetails = model.callouts.flatMap(callout => callout.details.slice(0, 2));
@@ -226,7 +234,7 @@ export function ContractAnatomy({ productType: savedProductType, room, options, 
   return <article className={`${styles.card} ${printing ? styles.printing : ''} ${styles[layout]} ${showNumbers?styles.numbered:''} ${summaryStyle==='legend'?styles.legend:''}`} aria-labelledby={showHeader ? heading : undefined} aria-label={showHeader ? undefined : room} data-contract-anatomy={model.family} data-attachment-errors={paths.filter(path => path.target?.startsWith('missing:')).length} data-contract-layout={layout} data-line-routing={lineRouting} data-summary-style={summaryStyle}>
     {showHeader && <header className={styles.header}><div className={styles.identity}><h2 id={heading} className={styles.room}>{room || 'Room not specified'}</h2><p className={styles.eyebrow}>{customerQuoteProductName(productType)}</p>{layout==='classic'&&<p className={styles.subtitle}>{model.family==='shutters'?'Your shutters':/roller|roman|honeycomb|sheer|woven|pleated|dual|solar/.test(model.family)?'Your shade':'Your product'}, explained</p>}</div><div className={styles.headerMeta}>{width ? <span>Width <strong>{width}″</strong></span> : null}<span>Quantity <strong>{quantity}</strong></span></div></header>}
     <div className={styles.diagram} ref={scene} style={{'--label-rows': Math.max(1, ...(['left', 'right'] as const).map(side => model.callouts.filter(c => c.side === side).length))} as CSSProperties}>
-      <div className={`${styles.art} ${frameProfile ? styles.withFrameProfile : ''}`} ref={art}><div data-primary-product="true"><ContractProductIllustration productType={productType} options={options} frameProfile={frameProfile} valanceArtId={valanceArtId} illustrationGeometry={illustrationGeometry ?? shutterIllustrationGeometry(width, height, options)} showTemporaryShade={false} size="anatomy" /></div>{frameProfile && <figure className={styles.frameProfile} data-frame-profile={frameProfile.id}><img src={frameProfile.src} alt={`${frameProfile.label} — pencil side profile`} width={128} height={90}/><figcaption><strong>{frameProfile.label}</strong><span>Side profile</span></figcaption></figure>}</div>
+      <div className={`${styles.art} ${frameProfile ? styles.withFrameProfile : ''}`} ref={art}><div data-primary-product="true"><ContractProductIllustration productType={productType} options={artOptions} frameProfile={frameProfile} valanceArtId={valanceArtId} illustrationGeometry={illustrationGeometry ?? shutterIllustrationGeometry(width, height, artOptions)} showTemporaryShade={false} size="anatomy" /></div>{frameProfile && <figure className={styles.frameProfile} data-frame-profile={frameProfile.id}><img src={frameProfile.src} alt={`${frameProfile.label} — pencil side profile`} width={128} height={90}/><figcaption><strong>{frameProfile.label}</strong><span>Side profile</span></figcaption></figure>}</div>
       <svg className={styles.lines} aria-hidden="true">{paths.map((path, i) => path.d ? <g key={`${path.part}-${i}`} data-leader-part={path.part} data-leader-target={path.target}><path d={path.d} className={`${styles.line} ${active === path.part ? styles.active : ''}`} /><circle cx={path.x} cy={path.y} r="3" className={styles.dot}/></g> : null)}</svg>
       {layout==='grouped' ? (['left','right'] as const).flatMap(side => {
         const entries = ANATOMY_SELECTION_GROUPS.flatMap(title => model.callouts

@@ -1,3 +1,4 @@
+import { isContractInternalCatchAll } from '@/lib/quote/customer-option-visibility';
 import { shutterDetailTarget, type ShutterAnatomyTarget } from './shutter-anatomy-targets';
 import { quoteProductDetails, type QuoteProductDetail } from '@/lib/crm/customer-quote-details';
 import { contractProductFamily, contractReferenceProduct, type ContractProductFamily } from './contract-product-family';
@@ -23,6 +24,21 @@ export function anatomySelectionGroup(label: string): typeof ANATOMY_SELECTION_G
   if (/operating system|tilt|lift|control|cord|chain|wand|motor|remote|power|battery|charger|draw|stack|roll type|roll direction/.test(key)) return 'Operation';
   if (/frame|mount|hinge|track|panel|louver|slat|vane|cell|fold|rail|hem|cutout|handle|guide|return|bracket|recess|shape|shutter type|shade type|application|tube|width|height/.test(key)) return 'Construction & fit';
   return 'Additional details';
+}
+
+/** Customer contracts keep notes and the named groups. The catch-all box stays on the staff view. */
+export function customerContractDetailVisible(detail: { label: string }): boolean {
+  if (/\bnotes?\b/i.test(detail.label)) return true;
+  if (isContractInternalCatchAll(detail.label)) return false;
+  return anatomySelectionGroup(detail.label) !== 'Additional details';
+}
+
+export function customerContractOptions(options: readonly string[]): string[] {
+  return options.filter(option => {
+    const separator = option.indexOf(':');
+    const label = separator < 0 ? option : option.slice(0, separator);
+    return customerContractDetailVisible({ label });
+  });
 }
 
 /** Part identity is a presentation concern, not a supplier availability rule. */
@@ -51,9 +67,9 @@ export type ContractAnatomy = {
 
 /** Retain the same customer-safe selection values as the existing contract.
  * Unknown and nonvisual options always remain in the specification list. */
-export function contractAnatomy(productType: string, options: readonly string[], styleName = ''): ContractAnatomy {
+export function contractAnatomy(productType: string, options: readonly string[], styleName = '', audience: 'customer' | 'internal' = 'internal'): ContractAnatomy {
   const family = contractProductFamily(contractReferenceProduct(productType, options));
-  const specifications = quoteProductDetails(styleName, [...options]).filter(detail => !/^(no|none|false|not applicable|not selected)$/i.test(detail.value.trim()) && !(/count|quantity|qty/i.test(detail.label) && /^0(?:\.0+)?$/.test(detail.value.trim()))).filter(detail => !(family === 'roller' && /^(roll type|roll direction|fabric roll)$/i.test(detail.label) && /^(standard|standard roll)$/i.test(detail.value.replace(/\*/g, '').trim())));
+  const specifications = quoteProductDetails(styleName, [...options], { audience }).filter(detail => !/^(no|none|false|not applicable|not selected)$/i.test(detail.value.trim()) && !(/count|quantity|qty/i.test(detail.label) && /^0(?:\.0+)?$/.test(detail.value.trim()))).filter(detail => !(family === 'roller' && /^(roll type|roll direction|fabric roll)$/i.test(detail.label) && /^(standard|standard roll)$/i.test(detail.value.replace(/\*/g, '').trim())));
   const shade = anatomyShadeStudy(productType, options);
   const art = shade || contractIllustration(productType, options);
   const specialty = specialtyShutterSketch(productType, options) || anatomyShutterStudy(productType, options);
@@ -120,12 +136,13 @@ export function balancedAnatomyCallouts<T extends AnatomyCallout>(callouts: read
 }
 
 /** Complete label-only model shared by saved contracts and the catalogue review. */
-export function contractAnatomyLabels(productType: string, options: readonly string[], styleName = '', layout = 'grouped') {
-    const source = contractAnatomy(productType, options, styleName);
+export function contractAnatomyLabels(productType: string, options: readonly string[], styleName = '', layout = 'grouped', audience: 'customer' | 'internal' = 'internal') {
+    const source = contractAnatomy(productType, options, styleName, audience);
     const isNote = (detail: QuoteProductDetail) => /\bnotes?\b/i.test(detail.label);
-    const notes = source.specifications.filter(isNote);
-    const anatomy = { ...source, specifications: source.specifications.filter(detail => !isNote(detail)),
-      callouts: source.callouts.map(callout => ({ ...callout, details: callout.details.filter(detail => !isNote(detail)) })).filter(callout => callout.details.length) };
+    const shown = (detail: QuoteProductDetail) => audience !== 'customer' || customerContractDetailVisible(detail);
+    const notes = source.specifications.filter(detail => isNote(detail) && shown(detail));
+    const anatomy = { ...source, specifications: source.specifications.filter(detail => !isNote(detail) && shown(detail)),
+      callouts: source.callouts.map(callout => ({ ...callout, details: callout.details.filter(detail => !isNote(detail) && shown(detail)) })).filter(callout => callout.details.length) };
     const callouts: (AnatomyCallout & { noLeader?: boolean })[] = anatomy.callouts.map(callout => ({
       ...callout,
       point: callout.part === 'surface' ? [50, 55] as [number, number] : callout.point,
