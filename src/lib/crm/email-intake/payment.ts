@@ -35,7 +35,15 @@ function paymentType(processor: PaymentProcessor) {
 }
 
 function paymentLabel(processor: PaymentProcessor, purpose: PaymentPurpose) {
-  if (processor === "check") return purpose === "deposit" ? "Check deposit" : "Check balance";
+  if (processor === "check") {
+    if (purpose === "deposit") return "Check deposit";
+    if (purpose === "balance") return "Check balance";
+    if (purpose === "partial") return "Check partial payment";
+    throw new IntakeError(422, "payment.purpose for a check must be deposit, balance, or partial.");
+  }
+  if (purpose === "partial") {
+    throw new IntakeError(422, "payment.purpose partial is only used for a check.");
+  }
   if (processor === "stripe") return purpose === "deposit" ? "Stripe deposit" : "Stripe balance";
   return purpose === "deposit" ? "Deposit" : "Balance payment";
 }
