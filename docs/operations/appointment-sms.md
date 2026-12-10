@@ -30,5 +30,3 @@ with a comparison against the original activity metadata. Terminal receipts stop
 polling. It does not modify the appointment, customer, or calendar sync.
 
 Existing customer confirmations must be checked before considering any resend.
-The Concierge Manager webhook is a separate integration; enabling appointment
-SMS does not configure or release its pending queue.

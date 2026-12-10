@@ -40,6 +40,6 @@ Quiet hours are 8 PM–7 AM America/Los_Angeles. The database sets the due time,
 
 Do not change env vars as part of deploying this code. Both staff numbers are currently the literal value `PAUSED`, which also keeps Mercury owner alerts quiet. Leave them that way until Mike replaces each with a real phone number. Texting also stays off until `STAFF_TEXT_ALERTS_ENABLED=true`.
 
-Concierge gap texts (`specialist empty` / `specialist no result`) use this same sender, so the kill switch and the Mike/Jessica-only rule apply to them. This repo does not originate that alert. Customer-email staff texts use it too. Mercury, booking, weekly sales, and payment alerts are separate senders and are not retargeted here. No customer is texted by this path, and MTS is not read or written.
+Specialist empty-result texts (`specialist empty` / `specialist no result`) use this same sender, so the kill switch and the Mike/Jessica-only rule apply to them. This repo does not originate that alert. Customer-email staff texts use it too. Mercury, booking, weekly sales, and payment alerts are separate senders and are not retargeted here. No customer is texted by this path, and MTS is not read or written.
 
 The hourly cron needs `CRON_SECRET`, the four `TWILIO_805_*` values, both real staff numbers, and the kill switch. It does not use `STAFF_ALERT_BOT_TOKEN` or Resend. Generic Twilio variables are not used.
