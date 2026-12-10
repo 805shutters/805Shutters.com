@@ -97,3 +97,45 @@ it("revises once for sent detail edits, then saves the next queued detail to the
     await act(() => root.unmount()); container.remove(); client.clear(); useQuoteBuilderStore.getState().resetBuilder();
   }
 });
+
+it("saves a customer rename without invoking pricing or clearing the cached total", async () => {
+  fixture.mutate.mockReset(); fixture.price.mockReset(); fixture.writes.mockClear();
+  fixture.quotes = [{...fixture.sourceQuote,status:"draft",sent_at:null,quote_v2_status:"priced"}];
+  fixture.lines = [{...fixture.sourceLine}]; fixture.designs = [{...fixture.sourceDesign,
+    quote_v2_price_status:"authoritative",quote_v2_priced_catalog_version:"custom-override-v1",
+    options_json:{manual_price_override:true}}];
+  fixture.mutate.mockImplementation(async (_db, quoteId, expectedRevision, operations) => {
+    expect(operations).toEqual([{type:"quote.update",patch:{customerName:"Corrected Customer"}}]);
+    fixture.quotes[0] = {...fixture.quotes[0],customer_name:"Corrected Customer",quote_v2_revision:expectedRevision+1};
+    return {backend:"authoritative_v2",quoteId,revision:expectedRevision+1,status:"draft",quoteV2Status:"priced",
+      pricingPreserved:true,lineCount:1,selectedDesigns:{"source-line":"source-design"},operations:[]};
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container); useQuoteBuilderStore.getState().setActiveQuote("sent");
+  const settle = async () => { for (let i = 0; i < 12; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); }); };
+  const totals: unknown[] = [];
+  const unsubscribe = client.getQueryCache().subscribe(event => {
+    if (JSON.stringify(event.query.queryKey) === JSON.stringify(["sales-quotes","detail","sent"])) {
+      const data = event.query.state.data as {total_amount?:number} | undefined;
+      if (data) totals.push(data.total_amount);
+    }
+  });
+  try {
+    await act(() => root.render(React.createElement(QueryClientProvider,{client},React.createElement(QuoteBuilder))));
+    await settle();
+    await act(() => (container.querySelector('button[title="Customer details — click to edit"]') as HTMLButtonElement).click());
+    const input = container.querySelector('input[aria-label="Customer name"]') as HTMLInputElement;
+    await act(() => { input.value="Corrected Customer"; input.dispatchEvent(new FocusEvent("focusout",{bubbles:true})); });
+    await settle();
+    expect(fixture.mutate).toHaveBeenCalledTimes(1);
+    expect(fixture.price).not.toHaveBeenCalled();
+    expect(fixture.writes).not.toHaveBeenCalled();
+    expect(totals.length).toBeGreaterThan(0);
+    expect(totals.every(total => total === 100)).toBe(true);
+    expect(client.getQueryData<any>(["sales-quotes","detail","sent"]))
+      .toMatchObject({customer_name:"Corrected Customer",total_amount:100,quote_v2_status:"priced",quote_v2_revision:9});
+  } finally {
+    unsubscribe(); await act(() => root.unmount()); container.remove(); client.clear(); useQuoteBuilderStore.getState().resetBuilder();
+  }
+});

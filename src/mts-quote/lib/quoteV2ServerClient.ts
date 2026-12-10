@@ -61,7 +61,8 @@ export type QuoteV2StructureResponse = Readonly<{
   quoteId: string;
   revision: number;
   status: "draft";
-  quoteV2Status: "draft" | "stale";
+  quoteV2Status: "draft" | "stale" | "priced" | "blocked";
+  pricingPreserved?: boolean;
   lineCount: number;
   selectedDesigns: Readonly<Record<string, string | null>>;
   operations: readonly JsonObject[];

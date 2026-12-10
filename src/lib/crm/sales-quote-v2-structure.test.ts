@@ -289,6 +289,16 @@ describe("Quote V2 structural request parsing", () => {
 });
 
 describe("Quote V2 structural persistence wrappers", () => {
+  it("returns preserved pricing only when the database explicitly confirms it", async () => {
+    const data = {backend:"authoritative_v2",quoteId:QUOTE_ID,revision:3,status:"draft",
+      quoteV2Status:"priced",pricingPreserved:true,lineCount:1,selectedDesigns:{[LINE_ID]:DESIGN_ID},operations:[]};
+    const input = parseSalesQuoteV2StructureBody({expectedRevision:2,idempotencyKey:"contact-edit",
+      operations:[{type:"quote.update",patch:{customerName:"Corrected"}}]});
+    expect(await mutateSalesQuoteV2Structure(rpcClient({data,error:null}),QUOTE_ID,ACTOR_ID,input))
+      .toMatchObject({quoteV2Status:"priced",pricingPreserved:true});
+    await expect(mutateSalesQuoteV2Structure(rpcClient({data:{...data,pricingPreserved:false},error:null}),QUOTE_ID,ACTOR_ID,input))
+      .rejects.toThrow(/inconsistent identity or lifecycle/);
+  });
   it("calls only the server draft RPC and projects a cost-free response", async () => {
     const client = rpcClient({
       data: {

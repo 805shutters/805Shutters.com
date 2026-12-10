@@ -887,17 +887,19 @@ export function QuoteBuilder({
         ...current,
         quote_v2_revision: response.revision,
         quote_v2_status: response.quoteV2Status,
-        total_amount: 0,
-        product_cost: 0,
-        profit_amount: 0,
+        ...(response.pricingPreserved ? {} : {
+          total_amount: 0,
+          product_cost: 0,
+          profit_amount: 0,
+        }),
       };
     });
   };
 
   /**
    * Serialize edits because every authoritative structural request uses
-   * optimistic concurrency. The server invalidates all quote money, then the
-   * existing price endpoint reconstructs the full quote from saved selections.
+   * optimistic concurrency. Only edits affecting pricing invalidate money and
+   * require reconstruction; customer contact edits retain the saved prices.
    */
   const mutateAndRepriceServerOwnedV2 = (
     operations: readonly QuoteV2StructureOperation[],
@@ -953,7 +955,7 @@ export function QuoteBuilder({
         const targetLineItemId = redirectedLineItemId
           ? structure.identityMap?.[redirectedLineItemId] ?? redirectedLineItemId : undefined;
 
-        if (structure.lineCount > 0) {
+        if (structure.lineCount > 0 && !structure.pricingPreserved) {
           const preferredDesignId = targetLineItemId
             ? structure.selectedDesigns[targetLineItemId]
             : null;

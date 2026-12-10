@@ -280,7 +280,7 @@ describe("already-sent customer projection", () => {
     } as unknown as CrmQuoteDesign;
     const projected = describeDesign(source).options;
     const formatted = customerQuoteOptions(staffDetails.map(({ label, value }) => `${label}: ${value}`));
-    const anatomy = contractAnatomy("Woven Wood Shades", staffDetails.map(({ label, value }) => `${label}: ${value}`));
+    const anatomy = contractAnatomy("Woven Wood Shades", staffDetails.map(({ label, value }) => `${label}: ${value}`), "", "customer");
     for (const shown of [projected.join("\n"), formatted.join("\n"), JSON.stringify(anatomy)]) {
       expect(shown).not.toMatch(/Flags|COST_BASIS|MARGIN|OPTION_ADDER_OPEN|STYLE_UNVERIFIED|ASSUMED/);
       expect(shown).toContain("Beige light-filtering");

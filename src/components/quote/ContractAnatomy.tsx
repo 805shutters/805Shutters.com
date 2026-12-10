@@ -19,7 +19,7 @@ export type ContractAnatomyProps = { productType: string; room: string; options:
 /** Shared, read-only presentation. The caller owns selections and order validity. */
 export function ContractAnatomy({ productType: savedProductType, room, options, styleName, width, height, quantity = 1, valanceArtId, frameProfileId, illustrationGeometry, layout = 'centered', lineRouting='around',summaryStyle='current', showHeader=true, afterIllustration, audience = 'internal' }: ContractAnatomyProps) {
   const productType = contractSketchProduct(savedProductType, options);
-  const labelOptions = audience === 'customer' ? customerContractOptions(options) : options;
+  const labelOptions = useMemo(() => audience === 'customer' ? customerContractOptions(options) : options, [audience, options]);
   // Keep sketch inputs such as imported Configuration. Drop only the internal strings.
   const artOptions = audience === 'customer' ? options.filter(option => {
     const separator = option.indexOf(':');

@@ -18,7 +18,9 @@ beforeAll(async () => {
       quote_v2_revision bigint default 1, quote_v2_status text default 'priced',
       quote_v2_catalog_version text, quote_v2_last_priced_at timestamptz, status text default 'draft',
       sent_at timestamptz, signed_at timestamptz, total_amount numeric default 500,
-      product_cost numeric, manufacturer_cost numeric, profit_amount numeric, updated_at timestamptz);
+      product_cost numeric, manufacturer_cost numeric, profit_amount numeric, updated_at timestamptz,
+      customer_name text, customer_phone text, customer_email text, customer_address text,
+      appointment_date date, installer_notes text, quote_group_id uuid, quote_letter text);
     create table sales_quote_line_items(id uuid primary key, quote_id uuid references sales_quotes,
       product_type text default 'Roman Shades', quantity int default 1, selected_design_id uuid,
       room_name text default 'Bedroom', width_whole numeric default 36, width_fraction text default '',
@@ -51,6 +53,7 @@ beforeAll(async () => {
   await db.exec(migration('20260921185005_quote_v2_soft_archive_priced_line_delete'));
   await db.exec(migration('20260921193754_filter_archived_quote_lines'));
   await db.exec(migration('20260925010000_quote_v2_measurement_only_drafts'));
+  await db.exec(migration('20261210172825_preserve_quote_contact_edit_pricing'));
   await db.exec(`alter table sales_quote_designs add product_type text, add supplier text, add material text,
     add louver_size text, add tilt_type text, add hinge_color text, add panel_config text, add mount_type text,
     add shade_type text, add lift_system text, add valance text, add fabric text, add motor_type text,
@@ -99,4 +102,37 @@ it('finishes the same window without disturbing its photo or dimensions', async 
     .toEqual([{line_item_id:id(10),object_path:'private/reference'}]);
   expect((await db.query('select width_fraction,height_fraction from sales_quote_line_items where id=$1',[id(10)])).rows)
     .toEqual([{width_fraction:'3/16',height_fraction:'15/16'}]);
+});
+
+it('preserves original manual prices, snapshot pointers and unknown costs on contact corrections', async () => {
+  await db.query("insert into sales_quotes(id,customer_name,quote_v2_catalog_version) values ($1,'Original','custom-override-v1')", [id(3)]);
+  await db.query('insert into sales_quote_line_items(id,quote_id) values ($1,$2)', [id(30),id(3)]);
+  await db.query(`insert into sales_quote_designs(id,line_item_id,current_v2_snapshot_id,options_json)
+    values ($1,$2,$3,'{"manual_price_override":true,"manual_merchandise_unit_price":461,"customer_charges":{"perWindowTotal":39}}')`, [id(301),id(30),id(302)]);
+  await db.query('update sales_quote_line_items set selected_design_id=$1 where id=$2', [id(301),id(30)]);
+  await db.query('insert into sales_quote_v2_price_snapshots values ($1,$2,$3,$4,$5)', [id(302),id(3),id(30),id(301),{retail:{unitPrice:500}}]);
+  const before = (await db.query('select * from sales_quote_designs where id=$1',[id(301)])).rows;
+  const operations = [{type:'quote.update',patch:{customerName:'Corrected',customerPhone:'555-0100',customerEmail:'test@example.com'}}];
+  const result = await mutate(3,operations);
+  expect(result).toMatchObject({revision:2,quoteV2Status:'priced',pricingPreserved:true});
+  expect(await mutate(3,operations)).toEqual(result);
+  expect((await db.query('select * from sales_quote_designs where id=$1',[id(301)])).rows).toEqual(before);
+  expect((await db.query('select customer_name,total_amount,product_cost,quote_v2_catalog_version from sales_quotes where id=$1',[id(3)])).rows)
+    .toEqual([{customer_name:'Corrected',total_amount:'500',product_cost:null,quote_v2_catalog_version:'custom-override-v1'}]);
+  await expect(mutate(3,operations,1,'conflicting-contact')).rejects.toThrow(/revision conflict/);
+  await db.exec("set test.auth_role='authenticated'");
+  await expect(mutate(3,operations,2,'unauthorized-contact')).rejects.toThrow(/service role/);
+  await db.exec("set test.auth_role='service_role'");
+  const mixed = await mutate(3,[...operations,{type:'line.update',lineItemId:id(30),patch:{quantity:2}}],2,'mixed-contact');
+  expect(mixed).toMatchObject({quoteV2Status:'stale',pricingPreserved:false});
+  expect((await db.query('select unit_price,current_v2_snapshot_id from sales_quote_designs where id=$1',[id(301)])).rows)
+    .toEqual([{unit_price:'0',current_v2_snapshot_id:null}]);
+  expect((await db.query('select id from sales_quote_v2_price_snapshots where id=$1',[id(302)])).rows).toHaveLength(1);
+});
+
+it('continues invalidating pricing for quote-level pricing notes', async () => {
+  await db.query('insert into sales_quotes(id) values ($1)',[id(4)]);
+  const result = await mutate(4,[{type:'quote.update',patch:{installerNotes:'Changed pricing adjustment'}}]);
+  expect(result.pricingPreserved).toBe(false);
+  expect((await db.query('select total_amount from sales_quotes where id=$1',[id(4)])).rows).toEqual([{total_amount:'0'}]);
 });

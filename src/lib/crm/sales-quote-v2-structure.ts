@@ -206,7 +206,8 @@ export type QuoteV2StructureResponse = Readonly<{
   quoteId: string;
   revision: number;
   status: "draft";
-  quoteV2Status: "draft" | "stale";
+  quoteV2Status: "draft" | "stale" | "priced" | "blocked";
+  pricingPreserved?: boolean;
   lineCount: number;
   selectedDesigns: Readonly<Record<string, string | null>>;
   operations: readonly JsonObject[];
@@ -967,7 +968,9 @@ export async function mutateSalesQuoteV2Structure(
     result.backend !== "authoritative_v2" ||
     (createRevision ? result.sourceQuoteId !== quoteId || persistedQuoteId === quoteId : persistedQuoteId !== quoteId) ||
     result.status !== "draft" ||
-    (result.quoteV2Status !== "draft" && result.quoteV2Status !== "stale")
+    (result.quoteV2Status !== "draft" && result.quoteV2Status !== "stale" &&
+      !(result.pricingPreserved === true &&
+        (result.quoteV2Status === "priced" || result.quoteV2Status === "blocked")))
   ) {
     throw new CrmAuthError(
       502,
@@ -1012,6 +1015,7 @@ export async function mutateSalesQuoteV2Structure(
     revision: positiveRevision(result.revision, "Quote V2 structural persistence"),
     status: "draft",
     quoteV2Status: result.quoteV2Status,
+    ...(result.pricingPreserved === true ? { pricingPreserved: true } : {}),
     lineCount,
     selectedDesigns,
     operations: result.operations.map(safeOperationResult),
