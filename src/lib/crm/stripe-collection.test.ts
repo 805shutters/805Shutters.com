@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   createStripePaymentLink,
+  LegacySquareHoldError,
   retireStripePaymentLink,
   synchronizeStripeRequest,
   stripeReservationError,
@@ -259,6 +260,59 @@ it("verifies legacy retirement and reserves the current balance again before liv
   expect(db.rpc).toHaveBeenCalledTimes(2);
   expect(vi.mocked(retireLegacySquareRequests).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(stripeRequest).mock.invocationCallOrder[0]);
 });
+it("refuses a Square hold without retiring when legacySquare is refuse", async () => {
+  vi.mocked(verifyStripeAccount).mockResolvedValue({
+    account: "acct_fixture",
+    livemode: true,
+    key: "fixture",
+    environment: "live",
+  });
+  const db = database();
+  vi.mocked(db.rpc).mockResolvedValue({
+    data: null,
+    error: {
+      code: "P0001",
+      message: "Existing Square requests require verified retirement or resolution before Stripe collection.",
+    },
+  } as never);
+  await expect(
+    createStripePaymentLink(db, { ...input, legacySquare: "refuse" }),
+  ).rejects.toBeInstanceOf(LegacySquareHoldError);
+  expect(retireLegacySquareRequests).not.toHaveBeenCalled();
+  expect(stripeRequest).not.toHaveBeenCalled();
+  expect(db.rpc).toHaveBeenCalledTimes(1);
+});
+
+it("returns the same open checkout url when the reservation already has one", async () => {
+  const existing = {
+    ...row,
+    session_id: "cs_test_1",
+    url: "https://checkout.stripe.com/c/pay/fixture",
+    status: "open",
+    expires_at: "2026-12-11T18:00:00.000Z",
+    fingerprint: "f",
+  };
+  vi.mocked(stripeRequest).mockResolvedValue({
+    id: "cs_test_1",
+    url: "https://checkout.stripe.com/c/pay/fixture",
+    livemode: false,
+    metadata: { crm_request_id: row.id },
+    amount_total: 50000,
+    currency: "usd",
+    status: "open",
+  });
+  const db = database(existing);
+  const link = await createStripePaymentLink(db, input);
+  expect(link).toMatchObject({
+    url: "https://checkout.stripe.com/c/pay/fixture",
+    reused: true,
+    expiresAt: "2026-12-11T18:00:00.000Z",
+  });
+  expect(vi.mocked(stripeRequest).mock.calls.map(([path]) => path)).toEqual([
+    "/v1/checkout/sessions/cs_test_1",
+  ]);
+});
+
 it("never creates Stripe checkout when historical retirement is unresolved", async () => {
   vi.mocked(verifyStripeAccount).mockResolvedValue({ account: "acct_fixture", livemode: true, key: "fixture", environment: "live" });
   vi.mocked(retireLegacySquareRequests).mockRejectedValueOnce(new Error("retirement unresolved"));
