@@ -41,6 +41,8 @@ describe('visual contract catalog and saved selections', () => {
     expect(anatomySelectionGroup('Split Tilt')).toBe('Operation');
     expect(anatomySelectionGroup('Divider Rail')).toBe('Construction & fit');
     expect(anatomySelectionGroup('Custom treatment note')).toBe('Additional details');
+    expect(anatomySelectionGroup('Flags')).toBe('Additional details');
+    expect(anatomySelectionGroup('Billable Sqft')).toBe('Additional details');
     const html=renderToStaticMarkup(createElement(ContractAnatomy,{productType:'Shutters',room:'Bedroom',layout:'grouped',summaryStyle:'recap',options:['Color: Pure White','Tilt Type: Hidden Tilt','Split Tilt: Yes','Louver Size: 3 1/2 inch','Mount Type: Inside mount','Custom treatment note: Keep clear of handle']}));
     for(const text of ['Design &amp; color','Operation','Construction &amp; fit','Notes','Pure White','Hidden Tilt','Keep clear of handle']) expect(html).toContain(text);
     expect(html).not.toContain('data-selection-number=');

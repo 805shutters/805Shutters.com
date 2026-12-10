@@ -52,14 +52,87 @@ describe("approved quote line item card", () => {
     expect(html.match(/Keep sill clear/g)).toHaveLength(1);
   });
 
-  it("retains unknown specifications and requires an official sketch", () => {
-    const html = renderToStaticMarkup(createElement(QuoteLineItemCard, { ...base, productType: "Custom treatment", options: ["Customer request: Keep the existing hardware"] }));
-    expect(html).toContain("Keep the existing hardware");
-    expect(html).toContain("Additional details");
-    expect(html).toContain('data-contract-illustration="c-v1"');
-    expect(html).toContain('data-official-sketch-required="true"');
-    expect(html).toContain('Official 805 sketch required');
-    expect(html).not.toContain("Natural Tan");
+  it("hides catch-all specifications on the customer card and keeps them for staff", () => {
+    const options = ["Customer request: Keep the existing hardware"];
+    const customer = renderToStaticMarkup(createElement(QuoteLineItemCard, { ...base, productType: "Custom treatment", options }));
+    expect(customer).not.toContain("Keep the existing hardware");
+    expect(customer).not.toContain("Additional details");
+    expect(customer).toContain('data-contract-illustration="c-v1"');
+    expect(customer).toContain('data-official-sketch-required="true"');
+    expect(customer).toContain('Official 805 sketch required');
+    expect(customer).not.toContain("Natural Tan");
+    const staff = renderToStaticMarkup(createElement(QuoteLineItemCard, { ...base, audience: "internal", productType: "Custom treatment", options }));
+    expect(staff).toContain("Keep the existing hardware");
+    expect(staff).toContain("Additional details");
+  });
+
+  it("omits shade flags and the additional-details box from the customer contract", () => {
+    const flags = "COST_BASIS: GRID_SHEET, MARGIN: 2.5 by mike, ASSUMED: = fabric PG3, ASSUMED: 1 remote per shade (shared remote would save 45.00 cost), PORTAL_CHECK: motor min width at 28in not confirmed";
+    const note = "roller shade, Desert Beige fabric, motorized with wireless wand battery motor and charging wand, 1 basic remote per shade, 4 1/2in fabric-wrapped valance, inside mount";
+    const options = [
+      "Material: Fabric",
+      "Fabric: Desert Beige",
+      "Valance: 4 1/2in fabric-wrapped valance",
+      "Mount Type: Inside Mount",
+      "Control Type: Motorized",
+      "Motor Type: wireless wand battery motor + charging wand",
+      "Remote Type: Basic remote, 1 per shade",
+      `Flags: ${flags}`,
+      `FLAGS: ${flags}`,
+      "Billable Sqft: 16.23",
+      "T Post: 0",
+      "Configuration: LR",
+      `Notes: ${note}`,
+    ];
+    const html = renderToStaticMarkup(createElement(QuoteLineItemCard, {
+      ...base, room: "Stairway", productType: "Roller Shades", options,
+    }));
+    for (const text of [
+      "Additional details", "Flags", "FLAGS", "flags", "COST_BASIS", "GRID_SHEET", "MARGIN",
+      "2.5 by mike", "fabric PG3", "PORTAL_CHECK", "motor min width", "45.00", "shared remote",
+      "Billable", "16.23", "T Post", "Configuration",
+    ]) expect(html, text).not.toContain(text);
+    expect(html).toContain("Desert Beige");
+    expect(html).toContain("Inside Mount");
+    expect(html).toContain("Motorized");
+    expect(html).toContain("4 1/2in fabric-wrapped valance");
+    expect(html).toContain('aria-label="Valance"');
+    expect(html).toContain("Design &amp; color");
+    expect(html).toContain("Operation");
+    expect(html).toContain("Construction &amp; fit");
+    expect(html).toContain(note);
+    expect(html).toContain('data-contract-notes="true"');
+    const staff = renderToStaticMarkup(createElement(QuoteLineItemCard, {
+      ...base, audience: "internal", room: "Stairway", productType: "Roller Shades", options,
+    }));
+    expect(staff).toContain("Additional details");
+    expect(staff).toContain("COST_BASIS");
+    expect(staff).toContain("GRID_SHEET");
+    expect(staff).toContain("PORTAL_CHECK");
+    expect(staff).toContain(note);
+  });
+
+  it("omits shutter flags from every customer line while keeping the purchased groups", () => {
+    const options = [
+      "Material: Poly", "Color: Pure White", "Hinge Color: White",
+      "Tilt Type: Hidden tilt", "Split Tilt: Yes", "Panel Config: LR", "Panel Count: 2",
+      "Louver Size: 4 1/2 inch", "Mount Type: Inside Mount", "Frame Type: L Frame",
+      "Flags: ASSUMED: 4-sided L frame, ASSUMED: config LR, HIDDEN_TILT: upcharge not added (provisional, conflicting source)",
+      "T Post: 0", "Billable Sqft: 16.23", "Configuration: LR",
+      "Notes: poly shutter, Pure White, L frame 4 sides, inside mount, hidden tilt, white hinges.",
+    ];
+    const html = renderToStaticMarkup(createElement(QuoteLineItemCard, { ...base, productType: "Shutters", options }));
+    for (const text of ["Additional details", "Flags", "ASSUMED", "HIDDEN_TILT", "upcharge not added", "Billable", "16.23", "T Post", ">Configuration<"]) {
+      expect(html, text).not.toContain(text);
+    }
+    expect(html).toContain("Pure White");
+    expect(html).toContain("Hidden tilt");
+    expect(html).toContain("Inside Mount");
+    expect(html).toContain("poly shutter, Pure White");
+    const staff = renderToStaticMarkup(createElement(QuoteLineItemCard, { ...base, audience: "internal", productType: "Shutters", options }));
+    expect(staff).toContain("Additional details");
+    expect(staff).toContain("upcharge not added");
+    expect(staff).toContain("16.23");
   });
 
   it("renders the special divider location and saved height on the customer contract", () => {

@@ -1,4 +1,4 @@
-import { formatCustomerDiscountPercent, isCustomerHiddenDetailLabel } from "@/lib/quote/customer-option-visibility";
+import { formatCustomerDiscountPercent, isContractInternalCatchAll, isCustomerHiddenDetailLabel } from "@/lib/quote/customer-option-visibility";
 import { isInternalQuoteDetail } from "./customer-quote-detail-policy";
 
 /** Presentation only: never rewrite catalog, supplier, pricing, or order records. */
@@ -93,12 +93,15 @@ function sundanceTrackDetail(label: string, value: string): { label: string; val
   return { label: labels[label], value: values[label]?.[normalized] ?? normalized };
 }
 
-/** Remove supplier and internal pricing fields before customer serialization. */
-export function customerQuoteOptions(options: string[]): string[] {
+/** Remove supplier and internal pricing fields before customer serialization.
+ * Staff anatomy passes audience "internal" so flags and the other contract catch-alls stay available there. */
+export function customerQuoteOptions(options: string[], presentation: { audience?: "customer" | "internal" } = {}): string[] {
+  const internal = presentation.audience === "internal";
   return options.flatMap((option) => {
     const separator = option.indexOf(":");
     let label = separator < 0 ? "" : option.slice(0, separator);
     const rawValue = separator < 0 ? "" : option.slice(separator + 1).trim();
+    if (isContractInternalCatchAll(label || option)) return internal ? [option] : [];
     const discount = formatCustomerDiscountPercent(rawValue);
     const discountLabel = label.trim().toLowerCase().replace(/[_-]/g, " ");
     if (discount && (discountLabel === "discount percent" || discountLabel === "discount")) {

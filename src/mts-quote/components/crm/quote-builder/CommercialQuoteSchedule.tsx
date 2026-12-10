@@ -2,13 +2,15 @@ import type { SalesQuoteDesign, SalesQuoteLineItem } from "@mts/types/quote";
 import { formatDimensionsOrNull } from "@mts/types/quote";
 import { formatCurrency, getQuoteDesignDetails } from "@mts/lib/quoteDesignDetails";
 import { calculateLineItemDesignTotal } from "@mts/lib/quoteTotals";
+import { customerContractDetailVisible } from "@/lib/quote/contract-anatomy";
 
 /** Commercial document schedule. The residential contract keeps its current cards. */
-export function CommercialQuoteSchedule({ items, designs, lineTotals, mode = "legacy" }: {
+export function CommercialQuoteSchedule({ items, designs, lineTotals, mode = "legacy", audience = "customer" }: {
   items: SalesQuoteLineItem[];
   designs: SalesQuoteDesign[];
   lineTotals?: ReadonlyMap<string, number>;
   mode?: "legacy" | "authoritative_v2";
+  audience?: "customer" | "internal";
 }) {
   return (
     <div className="overflow-x-auto">
@@ -36,7 +38,7 @@ export function CommercialQuoteSchedule({ items, designs, lineTotals, mode = "le
                   {itemDesigns.map((design) => (
                     <div key={design.id} className="mt-2 text-xs text-slate-600">
                       {itemDesigns.length > 1 ? <p className="font-semibold">Option {design.variant || "A"}</p> : null}
-                      {getQuoteDesignDetails(design).map((detail) => (
+                      {(audience === "customer" ? getQuoteDesignDetails(design, { audience: "customer" }).filter(customerContractDetailVisible) : getQuoteDesignDetails(design)).map((detail) => (
                         <div key={detail.label}>{detail.label}: {detail.value}</div>
                       ))}
                     </div>

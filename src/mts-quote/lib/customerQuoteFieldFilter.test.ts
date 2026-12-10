@@ -95,6 +95,12 @@ describe("customer option visibility", () => {
     ["back_fabric_color_name", "spec"],
     ["back_fabric_type", "spec"],
     ["fabric_pattern_code", "spec"],
+    ["flags", "key"],
+    ["FLAGS", "key"],
+    ["billable_sqft", "key"],
+    ["billableSqft", "key"],
+    ["t_post", "key"],
+    ["t_post_count", "key"],
   ])("hides %s (%s) on the customer view and keeps it for staff", (key) => {
     const row = design({ [key]: "internal-value", fabric_color_name: "Silverstone" });
     expect(isCustomerHiddenOptionKey(key)).toBe(true);

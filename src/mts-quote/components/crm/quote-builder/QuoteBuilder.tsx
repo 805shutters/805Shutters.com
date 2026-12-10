@@ -2315,7 +2315,7 @@ export function QuoteBuilder({
           <p className="text-sm text-muted-foreground">Accepted windows and quantities. The original quote is preserved.</p>
           {acceptedProjection.lineItems.map((item, index) => {
             const design = resolveSelectedQuoteDesign(designs.filter((design) => design.line_item_id === item.id));
-            return <QuoteLineItemCard key={item.id} lineNumber={index + 1} room={item.room_name}
+            return <QuoteLineItemCard key={item.id} audience="internal" lineNumber={index + 1} room={item.room_name}
               productType={design?.product_type || item.product_type} quantity={item.quantity}
               dimensions={formatDimensionsOrNull(item)}
               options={design ? getQuoteDesignDetails(design).map((detail) => `${detail.label}: ${detail.value}`) : []}

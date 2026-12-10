@@ -87,10 +87,10 @@ function stripRepeatedLightControl(value: string, lightControl: string | undefin
  * quote-builder selection. Internal catalog and pricing identifiers remain in
  * the source record but never render on the contract or in customer email.
  */
-export function quoteProductDetails(styleName: string, options: string[], presentation: { illustrated?: boolean } = {}): QuoteProductDetail[] {
+export function quoteProductDetails(styleName: string, options: string[], presentation: { illustrated?: boolean; audience?: "customer" | "internal" } = {}): QuoteProductDetail[] {
   const hasTemporaryShadeCaption = presentation.illustrated && temporaryShadeSelected(options);
   styleName = customerQuoteStyleName(styleName);
-  const parsed = customerQuoteOptions(options.filter((option) => !isInternalDetailLabel(splitDetail(option).label)))
+  const parsed = customerQuoteOptions(options.filter((option) => !isInternalDetailLabel(splitDetail(option).label)), { audience: presentation.audience })
     .map(splitDetail)
     .filter(({ label, value }) => label && value && !EMPTY_VALUES.has(normalized(value)));
   const lightControl = parsed.find(({ label }) => normalized(label) === "light control")?.value;

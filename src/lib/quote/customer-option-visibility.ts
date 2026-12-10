@@ -91,8 +91,33 @@ const FAMILY_ALLOWLISTS: Array<[string, ReadonlySet<string>]> = [
 /** Labels shared with a customer-visible choice, so the text filter leaves them. */
 const AMBIGUOUS_DETAIL_LABEL_KEYS = new Set(["hardware_color"]);
 
+/** Internal contract catch-alls. Exact keys only, so "Panel configuration" stays. */
+const CONTRACT_INTERNAL_CATCH_ALLS = new Set([
+  "flag",
+  "flags",
+  "billable_sqft",
+  "billable_sq_ft",
+  "billable_square_feet",
+  "billable_square_foot",
+  "billablesqft",
+  "t_post",
+  "tpost",
+  "t_post_count",
+  "tpost_count",
+]);
+
+export function contractDetailKey(value: string): string {
+  return detailLabelKey(value.replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
+}
+
+/** Flags, billable area, and T-post count. Panel layout stored as Configuration stays for the sketch. */
+export function isContractInternalCatchAll(labelOrKey: string): boolean {
+  return CONTRACT_INTERNAL_CATCH_ALLS.has(contractDetailKey(labelOrKey));
+}
+
 export function isCustomerHiddenOptionKey(key: string): boolean {
   if (key === "customer_note" || key === "customer_notes" || key === "discount_percent") return false;
+  if (isContractInternalCatchAll(key)) return true;
   for (const [prefix, allowlist] of FAMILY_ALLOWLISTS) {
     if (key.startsWith(prefix)) return !allowlist.has(key);
   }
@@ -110,6 +135,7 @@ export function detailLabelKey(label: string): string {
 export function isCustomerHiddenDetailLabel(label: string): boolean {
   const key = detailLabelKey(label);
   if (!key || AMBIGUOUS_DETAIL_LABEL_KEYS.has(key)) return false;
+  if (isContractInternalCatchAll(label)) return true;
   if (CUSTOMER_OPTION_KEYS.has(key) || key.startsWith("bottom_rail_")) return true;
   if (CUSTOMER_OPTION_PREFIXES.some((prefix) => key.startsWith(prefix))) return true;
   for (const [prefix, allowlist] of FAMILY_ALLOWLISTS) {
