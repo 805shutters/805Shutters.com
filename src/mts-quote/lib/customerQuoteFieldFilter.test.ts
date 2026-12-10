@@ -138,7 +138,7 @@ describe("customer option visibility", () => {
     const row = design({
       internal_spec_v1: { hem_bar: "Fabric-Wrapped", line_ref: "L1" },
       selected_finishes: ["White"],
-    });
+    }, { notes: null });
     const shown = text(customer(row));
     expect(shown).not.toMatch(/internal_spec|Fabric-Wrapped|Line Ref|L1/);
     expect(shown).toContain("Selected Finishes: White");
@@ -154,6 +154,29 @@ describe("customer option visibility", () => {
     const fromDesign = customer(withDesignNote);
     expect(fromDesign).toContainEqual({ label: "Notes", value: "Use the existing valance" });
     expect(getQuoteDesignDetails(design({})).some((row) => row.value === "L1; staff routing note")).toBe(true);
+  });
+
+  it("falls back to the contract design note and leaves the staff view unchanged", () => {
+    const contractNote = "Face Fabric- Lasso White / Relaxed Roman";
+    const notesOnly = customer(design({}, { notes: contractNote }));
+    expect(notesOnly).toContainEqual({ label: "Notes", value: contractNote });
+
+    const customerWins = customer(design({ customer_note: "Match the kitchen trim" }, { notes: contractNote }));
+    expect(customerWins.filter((row) => row.label === "Notes")).toEqual([
+      { label: "Notes", value: "Match the kitchen trim" },
+    ]);
+    expect(text(customerWins)).not.toContain(contractNote);
+
+    const blank = customer(design({ customer_note: "  ", customer_notes: "\n" }, { notes: "   " }));
+    expect(blank.some((row) => row.label === "Notes")).toBe(false);
+
+    const staffSource = design({ customer_note: "Match the kitchen trim" }, { notes: contractNote });
+    expect(getQuoteDesignDetails(staffSource).filter((row) => row.label === "Notes")).toEqual([
+      { label: "Notes", value: contractNote },
+    ]);
+    expect(getQuoteDesignDetails(design({}, { notes: "   " })).filter((row) => row.label === "Notes")).toEqual([
+      { label: "Notes", value: "   " },
+    ]);
   });
 
   it("labels discount_percent as Discount with a percent sign", () => {
@@ -206,7 +229,7 @@ describe("customer option visibility", () => {
       valance_color: "Silverstone",
       valance_style: "Fabric Valance",
       internal_spec_v1: { control_side: "Left", secret: "do-not-print" },
-    });
+    }, { notes: null });
     const shown = text(customer(row));
     expect(shown).toContain("Discount: 10%");
     expect(shown).toContain("Fabric Color: F2176 - Silverstone");
