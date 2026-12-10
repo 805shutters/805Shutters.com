@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { OverdueAlertsSendError, runOverdueAlerts } from "@/lib/crm/follow-ups";
@@ -9,7 +10,7 @@ function requireCronAccess(request: NextRequest) {
   const secrets = [process.env.FOLLOW_UP_CRON_SECRET, process.env.CRON_SECRET].filter((secret): secret is string => Boolean(secret));
   if (!secrets.length) throw new CrmAuthError(503, "Overdue-alerts cron secret is not configured.");
   const authorization = request.headers.get("authorization") || "";
-  if (!secrets.some((secret) => authorization === `Bearer ${secret}`)) {
+  if (!secrets.some((secret) => bearerSecretMatches(authorization, secret))) {
     throw new CrmAuthError(401, "Overdue-alerts cron is not authorized.");
   }
 }

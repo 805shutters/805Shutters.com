@@ -5,7 +5,7 @@ import {
   readMercuryEvent,
   verifyMercurySignature,
 } from "@/lib/finance/mercury";
-import { applyMercuryDepositEvent } from "@/lib/crm/mercury-deposits";
+import { applyMercuryDepositEvent, recordMercuryWakeDelivery } from "@/lib/crm/mercury-deposits";
 import { postMercuryBankerWake } from "@/lib/finance/mercury-banker-wake";
 
 export const runtime = "nodejs";
@@ -45,9 +45,12 @@ export async function POST(request: NextRequest) {
   if (!result.ok) return new NextResponse(result.message, { status: result.status });
   if (result.wake) {
     try {
-      await postMercuryBankerWake(result.wake);
+      const delivery = await postMercuryBankerWake(result.wake);
+      await recordMercuryWakeDelivery(db, read.event.id, delivery.skipped ? "unconfigured" : "accepted", delivery.status || null);
     } catch {
-      // The event and bank credit are already durable. A missed wake must not make Mercury retry.
+      // Retain the failure for review. Replaying to a bot that can move money
+      // requires downstream idempotency; a provider retry must not resend it.
+      await recordMercuryWakeDelivery(db, read.event.id, "failed").catch(() => undefined);
       console.error("Mercury banker wake failed.");
     }
   }

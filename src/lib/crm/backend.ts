@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import { ACTIVE_DESIGN_COLUMNS, activeDesignEvidence } from "./active-design-evidence";
 import { appointmentCustomerFields } from "./calendar-customer-fields";
 import { readActivityRows, type ActivityReadOptions, type ActivityCursor } from "./activity-pages";
@@ -53,7 +54,6 @@ import { isMikePaymentAdminEmail } from "@/lib/crm/allowed-users";
 import { sendAppointmentConfirmation } from "@/lib/booking/confirmation-message";
 import { isBookingDeliveryEnabled } from "@/lib/booking/delivery-config";
 import { sendCalendarAssignmentSms } from "@/lib/crm/calendar-notifications";
-import { scheduleConciergeAppointmentNotification } from "@/lib/crm/concierge-appointment-webhook";
 import { calendarQuoteStatus } from "@/lib/crm/calendar-event-sales";
 import { loadSentDeliveryQuoteIds } from "@/lib/crm/sent-quote-deliveries";
 import {
@@ -369,7 +369,7 @@ async function recordBalanceAdjustmentCredit(
     `Balance adjusted from ${adjustmentMoney(previousBalance)} to ${adjustmentMoney(targetBalance)}`;
   const record = {
     amount,
-    credit_date: optionalText(payload.balance_adjustment_date) || new Date().toISOString().slice(0, 10),
+    credit_date: optionalText(payload.balance_adjustment_date) || businessToday(),
     note,
     [direction === "credit_in" ? creditInKey : creditOutKey]: targetId,
     meta: {
@@ -433,7 +433,7 @@ async function recordPaymentTargetAdjustments(
     normalizePaymentType(optionalText(payload.payment_type)) ||
     (target.kind === "entry" ? target.entry.payment_type : null) ||
     "other";
-  const paidAt = optionalText(payload.paid_at) || new Date().toISOString().slice(0, 10);
+  const paidAt = optionalText(payload.paid_at) || businessToday();
   const source = isQuote ? "crm_quote" : target.entry.source === "legacy_sheet" ? "legacy_sheet" : "manual";
   const records: Record<string, unknown>[] = [];
   const adjustments: PaymentTargetAdjustmentResult[] = [];
@@ -2726,12 +2726,6 @@ export async function createCrmCalendarEvent(
   });
   if (error) throw new CrmAuthError(502, "Appointment could not be saved. Please try again.");
 
-  scheduleConciergeAppointmentNotification({
-    id: typeof data?.id === "string" ? data.id : "",
-    event_type: typeof data?.event_type === "string" ? data.event_type : eventType,
-    status: typeof data?.status === "string" ? data.status : record.status,
-  });
-
   if (payload.job_id && !isReturnVisit) {
     const { data: job } = await supabase
       .from("crm_jobs")
@@ -3237,7 +3231,7 @@ export async function createCrmQuote(supabase: CrmSupabaseClient, payload: Recor
         payment_label: payment.label,
         payment_type: paymentType,
         amount: payment.amount,
-        paid_at: payload.paid_at || new Date().toISOString().slice(0, 10),
+        paid_at: payload.paid_at || businessToday(),
         source: "crm_quote",
         meta: { createdBy: actor.email }
       }))
@@ -3576,7 +3570,7 @@ export async function updateCrmQuote(
       payment_label: optionalText(payload.payment_label) || "Balance payment",
       payment_type: paymentType,
       amount: paymentAmount,
-      paid_at: payload.paid_at || new Date().toISOString().slice(0, 10),
+      paid_at: payload.paid_at || businessToday(),
       source: "crm_quote",
       notes: optionalText(payload.payment_notes),
       meta: { createdBy: actor.email }
@@ -3972,7 +3966,7 @@ export async function createCrmBookkeepingEntry(
         payment_label: payment.label,
         payment_type: paymentType,
         amount: payment.amount,
-        paid_at: payload.paid_at || payload.sold_date || new Date().toISOString().slice(0, 10),
+        paid_at: payload.paid_at || payload.sold_date || businessToday(),
         source,
         notes: optionalText(payload.payment_notes),
         meta: { createdBy: actor.email }
@@ -4136,7 +4130,7 @@ export async function updateCrmBookkeepingEntry(
       payment_label: optionalText(payload.payment_label) || "Balance payment",
       payment_type: paymentType,
       amount: paymentAmount,
-      paid_at: payload.paid_at || new Date().toISOString().slice(0, 10),
+      paid_at: payload.paid_at || businessToday(),
       source: payload.source === "legacy_sheet" ? "legacy_sheet" : "manual",
       notes: optionalText(payload.payment_notes),
       meta: { createdBy: actor.email }
@@ -4536,7 +4530,7 @@ function normalizePaymentPerson(value: unknown): CrmPaymentPerson {
 }
 
 function monthStartDate(value: string | null | undefined) {
-  const date = optionalText(value) || new Date().toISOString().slice(0, 10);
+  const date = optionalText(value) || businessToday();
   const time = Date.parse(date);
   if (!Number.isFinite(time)) return new Date().toISOString().slice(0, 7) + "-01";
   return new Date(time).toISOString().slice(0, 7) + "-01";
@@ -4710,7 +4704,7 @@ export async function createPartnerPaymentBatch(
     if (person === "ken") throw new CrmAuthError(400, "Advances are only available for Mike or Jessica.");
     const amount = toMoney(payload.amount);
     if (amount <= 0) throw new CrmAuthError(400, "Advance amount must be greater than zero.");
-    const paidOn = optionalText(payload.paid_on) || new Date().toISOString().slice(0, 10);
+    const paidOn = optionalText(payload.paid_on) || businessToday();
     const note = optionalText(payload.note) || "Payment advance";
     const meta = { createdBy: actor.email, batchSource: "unified_payment_ledger", advancePayment: true };
     const payment = await createPartnerPaymentBatchDirect(supabase, person, {
@@ -4813,7 +4807,7 @@ export async function createPartnerPaymentBatch(
   try {
     amount = equalOwners ? resolveOwnerPaymentAmount(payload.amount, payableAmount, personLedger.owed) : resolveFullPartnerPaymentAmount(payload.amount, payableAmount);
   } catch (error) { throw new CrmAuthError(400, error instanceof Error ? error.message : "Invalid amount."); }
-  const paidOn = optionalText(payload.paid_on) || selectedItems[0]?.closedAt?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const paidOn = optionalText(payload.paid_on) || selectedItems[0]?.closedAt?.slice(0, 10) || businessToday();
   const paymentCutoffAt = person === "ken" ? new Date().toISOString() : null;
   if (person === "ken") {
     const cutoff = paidOn === pacificDate(paymentCutoffAt!) ? paymentCutoffAt! : paidOn;
@@ -4991,7 +4985,7 @@ export async function createCommissionPayment(
 
   const record = {
     recipient: normalizeCommissionRecipient(payload.recipient),
-    paid_on: payload.paid_on || new Date().toISOString().slice(0, 10),
+    paid_on: payload.paid_on || businessToday(),
     period_month: payload.period_month || null,
     amount,
     note: optionalText(payload.note),

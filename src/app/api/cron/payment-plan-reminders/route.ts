@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { runPaymentPlanReminders } from "@/lib/crm/payment-plans";
@@ -9,7 +10,7 @@ function requireCronAccess(request: NextRequest) {
   const secret = process.env.FOLLOW_UP_CRON_SECRET || process.env.CRON_SECRET;
   if (!secret) throw new CrmAuthError(503, "Payment-plan recovery secret is not configured.");
   const authorization = request.headers.get("authorization") || "";
-  if (authorization !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(authorization, secret)) {
     throw new CrmAuthError(401, "Payment-plan reminder cron is not authorized.");
   }
 }

@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import { assertContractArtworkReady } from './contract-artwork-readiness';
 import { draperyStyle } from '@/lib/quote/drapery';
 import { originalContractLineTotal } from "@/lib/quote/contract-line-pricing";
@@ -1677,7 +1678,7 @@ async function syncSoldBookkeeping(
   const { error: stampError } = await supabase
     .from("crm_quote_bookkeeping_entries")
     .update({
-      sold_date: new Date().toISOString().slice(0, 10),
+      sold_date: businessToday(),
       total_amount: soldTotal,
       cogs_amount: materialsCost,
     })

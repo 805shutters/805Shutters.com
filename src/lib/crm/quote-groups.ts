@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import { quoteFixedCustomerCharges } from "./quote-money";
 import { isNewFormatQuoteId, sideMarkForNewQuote } from "@/lib/crm/quote-id";
 // Whole-quote versions ("Quote A / Quote B / Quote C").
@@ -504,7 +505,7 @@ export async function ensureBookkeepingEntry(supabase: CrmSupabaseClient, quote:
     job_id: quote.job_id,
     source: "crm_quote",
     customer_name: customerName,
-    sold_date: new Date().toISOString().slice(0, 10),
+    sold_date: businessToday(),
     total_amount: Number(quote.quote_total) || 0,
     payment_type: "other",
     cogs_amount: Number(quote.materials_cost) || 0,

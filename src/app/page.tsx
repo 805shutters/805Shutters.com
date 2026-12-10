@@ -1,4 +1,6 @@
 import { editorialPage } from "@/lib/wordpress-editorial";
+import { HomeHeroCarousel } from "@/components/HomeHeroCarousel";
+import { mobileHomeHeroSlides, residentialHomeHeroSlides } from "@/lib/home-hero-slides";
 import { WordPressContent } from "@/components/WordPressContent";
 import { Metadata } from "next";
 import { PageSections } from "@/components/PageSections";
@@ -26,5 +28,5 @@ export const metadata: Metadata = {
 
 export default function HomePage() {
   const editorial = editorialPage("/");
-  return <PageSections page={homePage} editorial={editorial && <WordPressContent page={editorial} studio />} />;
+  return <PageSections page={homePage} editorial={editorial && <WordPressContent page={editorial} studio heroMedia={<HomeHeroCarousel slides={residentialHomeHeroSlides} mobileSlides={mobileHomeHeroSlides} rotationIntervalMs={7000} />} />} />;
 }

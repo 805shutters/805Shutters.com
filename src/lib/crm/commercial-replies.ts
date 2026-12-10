@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CrmAuthError } from "@/lib/crm/auth";
 import { getBrokeredGmailAccessToken } from "@/lib/crm/installation-invoices";
@@ -179,7 +180,7 @@ export async function syncCommercialReplies(supabase: SupabaseClient, actorEmail
         .update(
           optedOut
             ? { status: "do_not_contact", do_not_email: true, last_replied_at: when, next_action: null, next_action_due: null }
-            : { status: "replied", last_replied_at: when, next_action: "Respond to commercial reply", next_action_due: new Date().toISOString().slice(0, 10) }
+            : { status: "replied", last_replied_at: when, next_action: "Respond to commercial reply", next_action_due: businessToday() }
         )
         .eq("id", account.id);
       result.matched += 1;

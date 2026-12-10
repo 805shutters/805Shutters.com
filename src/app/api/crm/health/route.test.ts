@@ -9,4 +9,11 @@ describe("CRM health migration readiness", () => {
     expect(source).toContain('partialAcceptanceProbeError?.code === "P0002"');
     expect(source).toContain("partialAcceptanceRpcReady");
   });
+
+  it("gives production callers without staff or cron credentials only a liveness answer", () => {
+    expect(source).toContain('process.env.NODE_ENV !== "production"');
+    expect(source).toContain("bearerSecretMatches(request.headers.get(\"authorization\"), process.env.CRON_SECRET)");
+    expect(source).toContain("await requireCrmUser(request)");
+    expect(source.indexOf("canReadHealthDetail(request)))")).toBeLessThan(source.indexOf("getSupabaseServiceClient()"));
+  });
 });

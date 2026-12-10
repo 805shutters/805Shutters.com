@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { loadCrmDashboardData, recordCrmActivity } from "@/lib/crm/backend";
@@ -8,7 +9,7 @@ export const runtime = "nodejs";
 
 function requireCronAccess(request: NextRequest) {
   const secret = process.env.KEN_PAYMENT_REVIEW_CRON_SECRET || process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!secret || !bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "Ken payment review cron is not authorized.");
   }
 }

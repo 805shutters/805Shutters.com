@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { syncSquareFinance } from "@/lib/crm/square-finance";
@@ -9,7 +10,7 @@ export const maxDuration = 120;
 function requireCronAccess(request: NextRequest) {
   const secret = process.env.SQUARE_PAYMENT_EMAIL_CRON_SECRET || process.env.CRON_SECRET;
   if (!secret) throw new CrmAuthError(503, "Square recovery secret is not configured.");
-  if ((request.headers.get("authorization") || "") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "Square payment email cron is not authorized.");
   }
 }

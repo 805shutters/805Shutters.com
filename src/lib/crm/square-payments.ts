@@ -1,3 +1,4 @@
+import { businessDate, businessToday } from "@/lib/crm/business-date";
 import { SupabaseClient } from "@supabase/supabase-js";
 import { CrmBookkeepingPaymentType, CrmQuoteStatus } from "@/lib/crm/types";
 import { SquareOrderFacts, SquarePaymentFacts } from "@/lib/finance/square";
@@ -233,9 +234,8 @@ export function squarePaymentWillCloseQuote(input: {
 }
 
 function paymentDate(facts: Pick<SquarePaymentFacts, "paidAt">) {
-  const parsed = facts.paidAt ? new Date(facts.paidAt) : null;
-  if (parsed && !Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
-  return new Date().toISOString().slice(0, 10);
+  // Book the payment on the Pacific calendar day it was taken, not the UTC day.
+  return businessDate(facts.paidAt) ?? businessToday();
 }
 
 async function loadQuote(supabase: CrmSupabaseClient, quoteId: string) {

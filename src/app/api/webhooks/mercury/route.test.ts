@@ -140,6 +140,24 @@ function transaction(operation: "create" | "update", id: string, mergePatch: Row
   return { id, resourceType: "transaction", resourceId: TRANSACTION, operationType: operation, mergePatch };
 }
 
+it("retains an outgoing ACH and its later status patch without marking an invoice paid or waking the banker", async () => {
+  const db = memoryDb();
+  vi.mocked(getSupabaseServiceClient).mockReturnValue(db.client);
+  const first = await POST(signedRequest(transaction("create", "outgoing", {
+    amount: -140, status: "pending", kind: "externalTransfer", counterpartyName: "MTS Installations",
+    note: "Invoice INV1", accountNumber: ACCOUNT_NUMBER,
+  })));
+  expect(first.status).toBe(200);
+  const second = await POST(signedRequest(transaction("update", "outgoing-sent", { status: "sent" })));
+  expect(second.status).toBe(200);
+  expect(db.tables.crm_mercury_transactions).toHaveLength(1);
+  expect(db.tables.crm_mercury_transactions[0]).toMatchObject({ amount: -140, status: "sent", note: "Invoice INV1" });
+  expect(JSON.stringify(db.tables.crm_mercury_transactions)).not.toContain(ACCOUNT_NUMBER);
+  expect(db.tables.crm_bank_credits).toHaveLength(0);
+  expect(db.paymentMutations).toEqual([]);
+  expect(db.tables.crm_mercury_events.every(e => e.wake_status === "not_applicable")).toBe(true);
+});
+
 const deposit = {
   amount: 1250.5,
   status: "pending",

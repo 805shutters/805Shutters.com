@@ -128,6 +128,9 @@ and event type dedupe for 24 hours.
 
 Use this local readiness check after adding environment values and migrations:
 
+In production the detailed report needs a staff session or `Authorization: Bearer <CRON_SECRET>`.
+Without one the route returns only `{ "ok": true }`.
+
 ```bash
 curl http://127.0.0.1:3000/api/crm/health/
 ```

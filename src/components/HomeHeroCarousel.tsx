@@ -14,6 +14,7 @@ export type HomeHeroSlide = {
 type HomeHeroCarouselProps = {
   slides: HomeHeroSlide[];
   aboveFold?: boolean;
+  rotationIntervalMs?: number;
   mobileSlides?: HomeHeroSlide[];
 };
 
@@ -27,10 +28,11 @@ type PreviewState = {
   active: boolean;
 };
 
-export function HomeHeroCarousel({ slides, mobileSlides, aboveFold = true }: HomeHeroCarouselProps) {
+export function HomeHeroCarousel({ slides, mobileSlides, aboveFold = true, rotationIntervalMs = 0 }: HomeHeroCarouselProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(0);
   const [isMobileHero, setIsMobileHero] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [loadedImages, setLoadedImages] = useState<Set<string>>(() => new Set());
   const [preview, setPreview] = useState<PreviewState>({ layers: [], active: false });
   const previewKeyRef = useRef(0);
   const carouselRef = useRef<HTMLDivElement>(null);
@@ -158,7 +160,20 @@ export function HomeHeroCarousel({ slides, mobileSlides, aboveFold = true }: Hom
     return () => window.clearTimeout(timeout);
   }, [preview.layers]);
 
-  const shouldLoadSlide = (index: number) => index === activeIndex;
+  useEffect(() => {
+    if (!rotationIntervalMs || reduceMotion || preview.active || slideCount < 2) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      setActiveIndex((current) => {
+        const next = ((current ?? 0) + 1) % slideCount;
+        // Keep the current photo visible until the next photo has loaded.
+        return loadedImages.has(renderedSlides[next].image) ? next : current;
+      });
+    }, rotationIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [rotationIntervalMs, reduceMotion, preview.active, slideCount, renderedSlides, loadedImages]);
+
+  const shouldLoadSlide = (index: number) => rotationIntervalMs > 0 || index === activeIndex;
 
   return (
     <div className="home-hero-media home-hero-carousel" aria-hidden="true" ref={carouselRef}>
@@ -178,7 +193,8 @@ export function HomeHeroCarousel({ slides, mobileSlides, aboveFold = true }: Hom
                 alt={slide.imageAlt}
                 fill
                 sizes="100vw"
-                loading={aboveFold && index === activeIndex ? "eager" : "lazy"}
+                loading={aboveFold && (index === activeIndex || rotationIntervalMs > 0) ? "eager" : "lazy"}
+                onLoad={() => setLoadedImages((current) => current.has(slide.image) ? current : new Set(current).add(slide.image))}
                 fetchPriority={aboveFold && index === activeIndex ? "high" : "auto"}
                 quality={75}
               />

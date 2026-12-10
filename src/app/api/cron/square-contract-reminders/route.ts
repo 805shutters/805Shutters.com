@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { dispatchDueSquareContractReminders } from "@/lib/crm/square-contract-reminders";
@@ -8,7 +9,7 @@ export const runtime = "nodejs";
 function requireCronAccess(request: NextRequest) {
   const secret = process.env.SQUARE_CONTRACT_REMINDER_CRON_SECRET || process.env.CRON_SECRET;
   if (!secret) throw new CrmAuthError(503,"Reminder authorization is not configured.");
-  if ((request.headers.get("authorization") || "") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "Square contract reminder cron is not authorized.");
   }
 }

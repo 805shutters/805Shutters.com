@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CrmAuthError } from "@/lib/crm/auth";
 import {
@@ -197,7 +198,7 @@ function accountPayload(payload: Record<string, unknown>, partial = false) {
 }
 
 function commercialSummary(accounts: CommercialAccount[]) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   return accounts.reduce<CommercialWorkspaceData["summary"]>(
     (summary, account) => {
       summary.total += 1;

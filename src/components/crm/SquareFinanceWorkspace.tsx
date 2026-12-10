@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { businessToday } from '@/lib/crm/business-date';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import type { SquareObject } from '@/lib/finance/square-reporting';
@@ -132,7 +133,7 @@ function SquareActivityWorkspace({ session }: { session: Session }) {
   function download() {
     const rows = data!.objects.map(o => [o.kind, o.id, o.status, o.currency, o.amount_cents, o.fee_cents, o.occurred_at, o.payment_id, o.payout_id, o.kind === 'payment' ? customer(o.id) : '', o.kind === 'payment' ? allocated(o.id) : '', o.imported_at]);
     const csv = [['Record type', 'Square ID', 'Status', 'Currency', 'Gross or payout net (cents)', 'Processing fee (cents; blank = unknown)', 'Occurred at', 'Payment ID', 'Payout ID', 'CRM customer', 'Assigned (cents)', 'Last imported'], ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); const a = document.createElement('a'); a.href = url; a.download = `805-square-finances-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(url);
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); const a = document.createElement('a'); a.href = url; a.download = `805-square-finances-${businessToday()}.csv`; a.click(); URL.revokeObjectURL(url);
   }
   function paymentTable(rows: ObjectRow[]) { return <div className="square-table-scroll"><table className="square-transactions"><thead><tr><th>Customer</th><th>Date & time</th><th>Payment</th><th>Fee</th><th>Status</th><th><span className="square-sr-only">Details</span></th></tr></thead><tbody>{filtered(rows).map(p => <tr key={p.id}><td data-label="Customer"><strong>{customer(p.id) || (excluded(p.id) ? 'Outside 805 — reviewed' : 'Unmatched customer')}</strong><small>{customer(p.id) ? `${dollars(allocated(p.id))} linked to job` : excluded(p.id) ? 'Reviewed · not assigned to 805' : 'Customer match needs review'}</small></td><td data-label="Date">{date(p.occurred_at)}</td><td data-label="Payment" className="square-money">{dollars(p.amount_cents)}</td><td data-label="Fee">{dollars(p.fee_cents)}</td><td data-label="Status"><span className="square-status" data-status={p.status}>{p.status === 'COMPLETED' ? 'Completed' : p.status === 'APPROVED' ? 'Approved' : p.status === 'PENDING' ? 'Pending' : p.status === 'FAILED' ? 'Failed' : p.status === 'CANCELED' ? 'Canceled' : p.status}</span>{Number(p.details.refunded_cents) > 0 && <small>{dollars(Number(p.details.refunded_cents))} refunded — review job balance</small>}{p.details.review_error ? <small role="status">{String(p.details.review_error)}</small> : null}</td><td><button aria-label={`View payment ${p.id}`} onClick={() => choose(p)}>View details <span aria-hidden="true">↗</span></button></td></tr>)}</tbody></table>{!filtered(rows).length && <p>No payments in this view.</p>}</div>; }
   const payoutRows = data.objects.filter(o => o.kind === 'payout').sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));

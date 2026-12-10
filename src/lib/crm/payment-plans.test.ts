@@ -1,3 +1,4 @@
+import { businessToday } from "./business-date";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 beforeEach(() => {
@@ -178,7 +179,7 @@ describe("createPaymentPlanForJob", () => {
       actor
     );
     expect(plan.status).toBe("active");
-    expect(plan.installments[0].due_date).toBe(new Date().toISOString().slice(0, 10));
+    expect(plan.installments[0].due_date).toBe(businessToday());
   });
 
   it("rejects a second open plan and bad inputs", async () => {
