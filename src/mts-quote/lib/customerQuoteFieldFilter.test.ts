@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { describeDesign } from "@/lib/crm/public-quote";
 import { customerQuoteOptions } from "@/lib/crm/customer-quote-branding";
+import { contractAnatomy } from "@/lib/quote/contract-anatomy";
 import {
   SMARTPRIVACY_CUSTOMER_OPTION_KEYS,
   SUNDANCE_CELLULAR_CUSTOMER_OPTION_KEYS,
@@ -52,6 +53,9 @@ describe("customer option visibility", () => {
     ["assumption_mount", "assumption_"],
     ["manual_tag", "manual_"],
     ["status_flag", "_flag"],
+    ["status_flags", "_flags"],
+    ["flag", "key"],
+    ["flags", "key"],
     ["msrp_note", "_note"],
     ["remote_line_net", "_net"],
     ["line_ref", "key"],
@@ -248,6 +252,39 @@ describe("customer option visibility", () => {
 });
 
 describe("already-sent customer projection", () => {
+  it("hides imported review flags in live and frozen customer quotes without changing staff records", () => {
+    const flags = [
+      "COST_BASIS: GRID_SHEET",
+      "MARGIN: 2.5 by mike",
+      "OPTION_ADDER_OPEN: beige liner NOT in cost or sell (unresolved, ack 86118 vs invoice 107949)",
+      "STYLE_UNVERIFIED: waterfall vs flat",
+      "ASSUMED: cordless lift",
+    ];
+    const row = design({ flags, liner: "Beige light-filtering", customer_note: "Match the adjacent shade" });
+    const staffDetails = getQuoteDesignDetails(row);
+    expect(text(staffDetails)).toContain(flags.join(", "));
+    expect(text(customer(row))).not.toContain("COST_BASIS");
+    expect(customer(row)).toContainEqual({ label: "Liner", value: "Beige light-filtering" });
+
+    const source = {
+      id: "design",
+      product_id: "woven",
+      price_breakdown: { source: "mts_805_bookkeeping", productType: "Woven Wood Shades", optionsJson: row.options_json, details: staffDetails },
+      details: {},
+    } as unknown as CrmQuoteDesign;
+    const projected = describeDesign(source).options;
+    const formatted = customerQuoteOptions(staffDetails.map(({ label, value }) => `${label}: ${value}`));
+    const anatomy = contractAnatomy("Woven Wood Shades", staffDetails.map(({ label, value }) => `${label}: ${value}`));
+    for (const shown of [projected.join("\n"), formatted.join("\n"), JSON.stringify(anatomy)]) {
+      expect(shown).not.toMatch(/Flags|COST_BASIS|MARGIN|OPTION_ADDER_OPEN|STYLE_UNVERIFIED|ASSUMED/);
+      expect(shown).toContain("Beige light-filtering");
+    }
+    expect(projected).toContain("Notes: Match the adjacent shade");
+    expect(row.options_json.flags).toEqual(flags);
+    expect(getQuoteDesignDetails(row)).toEqual(staffDetails);
+    expect(row.unit_price).toBe(498);
+  });
+
   it("hides frozen manufacturer specs and staff notes, and shows a saved customer note and discount", () => {
     const source = {
       id: "design",

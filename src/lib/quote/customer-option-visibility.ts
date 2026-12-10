@@ -31,9 +31,11 @@ export const SUNDANCE_CELLULAR_CUSTOMER_OPTION_KEYS = [
 
 const CUSTOMER_OPTION_PREFIXES = ["live_", "internal_", "onyx_portal_", "assumption_", "manual_"];
 
-const CUSTOMER_OPTION_SUFFIXES = ["_flag", "_note", "_net"];
+const CUSTOMER_OPTION_SUFFIXES = ["_flag", "_flags", "_note", "_net"];
 
 const CUSTOMER_OPTION_KEYS = new Set([
+  "flag",
+  "flags",
   "line_ref",
   "quote_ref",
   "observed_at",
