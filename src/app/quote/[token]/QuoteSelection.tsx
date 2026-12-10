@@ -83,12 +83,26 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
   const [copiedPayment, setCopiedPayment] = useState<"zelle" | null>(null);
   const [copyFailed, setCopyFailed] = useState<"zelle" | null>(null);
   const [signedNow, setSignedNow] = useState(false);
+  const signatureSection = useRef<HTMLElement>(null);
+  const paymentButton = useRef<HTMLButtonElement>(null);
+  const paymentError = useRef<HTMLParagraphElement>(null);
+  const checkoutPending = useRef(false);
   const reqId = useRef(0);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
     if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
   }, []);
+
+  useEffect(() => {
+    if (!signedNow) return;
+    paymentButton.current?.scrollIntoView({ block: "nearest" });
+    paymentButton.current?.focus({ preventScroll: true });
+  }, [signedNow]);
+
+  useEffect(() => {
+    if (cardMessage) paymentError.current?.scrollIntoView({ block: "nearest" });
+  }, [cardMessage]);
 
   useEffect(() => {
     const id = ++reqId.current;
@@ -154,23 +168,41 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
   ].filter((detail): detail is string => Boolean(detail));
 
   async function startCardCheckout(type: QuotePaymentType, installmentId?: string) {
+    if (checkoutPending.current || actionBlocked || selectionEmpty) return;
+    // The server requires a saved signature. Guide the customer to that step
+    // instead of presenting a payment action that can only return a conflict.
+    if (!contractSigned) {
+      signatureSection.current?.scrollIntoView({ block: "start" });
+      signatureSection.current?.focus({ preventScroll: true });
+      return;
+    }
+    checkoutPending.current = true;
     setCardMessage(null);
     setCardBusy(type);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
       const res = await fetch(`/api/quote/${quote.token}/checkout`, {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(isInHouse&&nextInstallment?{installmentId:installmentId||nextInstallment.id}:{}), paymentType: type, ...(selectedLineIds ? { selectedLineIds } : {}) }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (res.ok && typeof data?.url === "string" && data.url.startsWith("https://")) {
         window.location.href = data.url;
         return;
       }
       throw new Error(data?.message || "Could not start secure checkout.");
     } catch (e) {
-      setCardMessage(e instanceof Error ? e.message : "Secure checkout unavailable.");
+      setCardMessage(controller.signal.aborted
+        ? "Secure checkout took too long to open. Please try again."
+        : e instanceof TypeError
+          ? "We couldn't connect to secure checkout. Check your connection and try again."
+          : e instanceof Error ? e.message : "Secure checkout unavailable. Please try again.");
     } finally {
+      clearTimeout(timeout);
+      checkoutPending.current = false;
       setCardBusy(null);
     }
   }
@@ -322,6 +354,8 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
             {canSign || signedNow ? (
               <section
                 id="sign-contract"
+                ref={signatureSection}
+                tabIndex={-1}
                 className={styles.actionSection}
                 aria-label={signedNow ? "Contract signed" : undefined}
                 aria-labelledby={signedNow ? undefined : "sign-contract-heading"}
@@ -349,7 +383,7 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
                         selectedLineIds={selectedLineIds}
                         formId={signatureFormId}
                         onConsentChange={setConsented}
-                        onSigned={() => setSignedNow(true)}
+                        onSigned={() => { setCardMessage(null); setSignedNow(true); }}
                         onBusyChange={setSigningBusy}
                         disabled={actionBlocked}
                         placement="top"
@@ -380,15 +414,17 @@ export function QuoteSelection({ printItemsPerPage = 1, quote, paymentOptions, p
                       <span>{paymentLabel}</span>
                       <strong>{money(paymentAmount)}</strong>
                     </div>
+                    {!contractSigned ? <p className={styles.actionNotice}>Sign the contract above first. Card checkout opens after your signature is saved.</p> : null}
                     <button
+                      ref={paymentButton}
                       type="button"
                       className={styles.cardPaymentButton}
-                      disabled={cardBusy !== null || selectionEmpty || actionBlocked}
+                      disabled={cardBusy !== null || selectionEmpty || actionBlocked || (!contractSigned && !canSign)}
                       onClick={() => startCardCheckout(paymentType)}
                     >
-                      {cardBusy === paymentType ? "Opening secure card checkout…" : `Pay ${paymentType} with card`}
+                      {cardBusy === paymentType ? "Opening secure card checkout…" : !contractSigned ? "Sign contract to pay by card" : `Pay ${paymentType} with card`}
                     </button>
-                    {cardMessage ? <p className={styles.paymentError}>{cardMessage}</p> : null}
+                    {cardMessage ? <p ref={paymentError} role="alert" className={styles.paymentError}>{cardMessage}</p> : null}
                     <div className={styles.peerPayments}>
                       <div className={styles.peerPaymentDetails} aria-live="polite">
                         <button

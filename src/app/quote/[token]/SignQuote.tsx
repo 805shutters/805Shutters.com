@@ -88,7 +88,7 @@ export function SignQuote({ token, customerName, total, selectedLineIds, done: d
         </>
       ) : null}
       <p style={{ margin: compact ? "0 0 10px" : undefined, fontSize: compact ? 13 : 14, lineHeight: 1.45, opacity: 0.8 }}>
-        Enter your full legal name, then type or draw your signature to approve the total shown on this contract.
+        Confirm your full legal name below. Choose a signature method, check the agreement box, then click Sign &amp; approve.
       </p>
       <label style={{ display: "block", marginBottom: compact ? 9 : 12 }}>
         <span style={{ display: "block", fontSize: 13, marginBottom: 4 }}>Full legal name</span>
@@ -110,6 +110,7 @@ export function SignQuote({ token, customerName, total, selectedLineIds, done: d
           {mode === "type" ? "Type signature" : "Draw signature"}
         </label>)}
       </fieldset>
+      {signatureMode === "type" && <p style={{ fontSize: 13, lineHeight: 1.45, margin: "0 0 12px" }}>Your name above is your typed signature. No drawing is required.</p>}
       {signatureMode === "draw" && <DrawnSignature key={consentKey} disabled={busy || disabled} onChange={setDrawnSignature} />}
       <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: compact ? 12 : 14, lineHeight: 1.4, marginBottom: compact ? 12 : 16 }}>
         <input type="checkbox" disabled={busy || disabled} checked={agree} onChange={(e) => { setAgree(e.target.checked); setError(null); }} style={{ flex: "0 0 18px", width: 18, height: 18, marginTop: 2 }} />

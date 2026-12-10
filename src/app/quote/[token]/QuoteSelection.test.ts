@@ -134,7 +134,7 @@ describe("QuoteSelection", () => {
     }));
     expect(html).not.toMatch(/venmo|ken-hill|venmoQr|Scan with your phone/i);
     expect(html).toContain("Copy Zelle phone number 805-806-9344");
-    expect(html).toContain("Pay deposit with card");
+    expect(html).toContain(signed ? "Pay deposit with card" : "Sign contract to pay by card");
     expect(html).not.toMatch(/wisetack|Two Financing Options|Option [12] (?:&middot;|·)/i);
     expect(html).toContain("805 In-House Plan");
     expect(html).not.toContain("Pay deposit with Google Pay");
@@ -197,8 +197,8 @@ describe("QuoteSelection", () => {
       quote: quoteWithLegacyDetails(false),
       paymentOptions,
     }));
-    expect(html.match(/Sign the contract/g)).toHaveLength(1);
-    expect(html.match(/Sign &amp; approve/g)).toHaveLength(1);
+    expect(html.match(/>Sign the contract<\/strong>/g)).toHaveLength(1);
+    expect(html.match(/>Sign &amp; approve<\/button>/g)).toHaveLength(1);
     expect(html).toContain("Sign contract here");
     expect(html).toContain("I have reviewed my contract and agreed to the details and terms.");
     expect(html).not.toContain("I authorize 805 Shutters to proceed");
@@ -278,7 +278,7 @@ describe("QuoteSelection", () => {
 
     expect(html).toContain("Deposit due");
     expect(html).toContain("$254.70");
-    expect(html).toContain("Pay deposit with card");
+    expect(html).toContain("Sign contract to pay by card");
     expect(html).not.toContain("card or Google Pay");
     expect(html).not.toContain("Pay deposit with Apple Pay");
     expect(html).not.toContain("Buy with");

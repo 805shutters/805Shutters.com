@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 const url = "http://127.0.0.1:4288/e2e/fixtures/contract-signing.html";
-for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]) {
+for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 650 }]) {
   test.describe(`${viewport.width}px customer signing`, () => {
     test.use({ viewport });
     test("requires consent, freezes pending form, suppresses double submit, confirms signature", async ({ page }) => {
@@ -80,6 +80,56 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByRole("checkbox", { name: /reviewed my contract/ })).not.toBeChecked();
       await page.screenshot({ path: `output/signing-audit/selection-${viewport.width}.png`, fullPage: true });
     });
+
+    test("guides payment to signing, then opens card checkout only after signature confirmation", async ({ page }) => {
+      const requests: string[] = [];
+      await page.route("**/api/quote/*/accept", route => {
+        requests.push("signature");
+        return route.fulfill({ json: { ok: true, alreadySigned: false } });
+      });
+      await page.route("**/api/quote/*/checkout", route => {
+        requests.push("checkout");
+        expect(route.request().postDataJSON()).toEqual({ paymentType: "deposit" });
+        return route.fulfill({ json: { url: "https://checkout.example.invalid/synthetic" } });
+      });
+      await page.route("https://checkout.example.invalid/synthetic", route => route.fulfill({ body: "Synthetic card checkout" }));
+      await page.goto(url);
+      await page.getByRole("button", { name: "Sign contract to pay by card" }).click();
+      expect(requests).toEqual([]);
+      await expect(page.locator("#sign-contract")).toBeFocused();
+      await expect(page.getByText("Your name above is your typed signature. No drawing is required.")).toBeInViewport();
+      await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
+      await page.getByRole("button", { name: "Sign & approve" }).click();
+      const pay = page.getByRole("button", { name: "Pay deposit with card" });
+      await expect(pay).toBeFocused();
+      await expect(pay).toBeInViewport({ ratio: 1 });
+      await pay.click();
+      await expect(page).toHaveURL("https://checkout.example.invalid/synthetic");
+      expect(requests).toEqual(["signature", "checkout"]);
+    });
+
+    test("shows checkout errors and supports retry without signing again", async ({ page }) => {
+      let checkouts = 0;
+      await page.route("**/api/quote/*/accept", route => route.fulfill({ json: { ok: true, alreadySigned: false } }));
+      await page.route("**/api/quote/*/checkout", route => {
+        checkouts++;
+        return checkouts === 1
+          ? route.fulfill({ status: 503, body: "Not JSON" })
+          : route.abort("failed");
+      });
+      await page.goto(url);
+      await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
+      await page.getByRole("button", { name: "Sign & approve" }).click();
+      const pay = page.getByRole("button", { name: "Pay deposit with card" });
+      await pay.click();
+      await expect(page.getByRole("alert")).toHaveText("Could not start secure checkout.");
+      await expect(page.getByRole("alert")).toBeInViewport();
+      await pay.click();
+      await expect(page.getByRole("alert")).toContainText("Check your connection and try again");
+      await expect(pay).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Sign & approve" })).toHaveCount(0);
+      expect(checkouts).toBe(2);
+    });
   });
 }
 
@@ -111,4 +161,46 @@ test.describe("Drawn signature feedback on a short phone screen", () => {
     await expect(page.getByText("Your contract is signed.")).toBeVisible();
     expect(submissions).toBe(1);
   });
+});
+
+test("times out a stalled checkout and suppresses duplicate requests", async ({ page }) => {
+  await page.clock.install();
+  let checkouts = 0;
+  let release!: () => void;
+  await page.route("**/api/quote/*/accept", route => route.fulfill({ json: { ok: true, alreadySigned: false } }));
+  await page.route("**/api/quote/*/checkout", async route => {
+    checkouts++;
+    await new Promise<void>(resolve => { release = resolve; });
+    await route.fulfill({ status: 503, json: { message: "Checkout unavailable. Please try again." } }).catch(() => {});
+  });
+  await page.goto(url);
+  await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
+  await page.getByRole("button", { name: "Sign & approve" }).click();
+  await page.getByRole("button", { name: "Pay deposit with card" }).dblclick();
+  await expect.poll(() => checkouts).toBe(1);
+  await page.clock.fastForward(30_001);
+  await expect(page.getByRole("alert")).toContainText("took too long");
+  await expect(page.getByRole("button", { name: "Pay deposit with card" })).toBeEnabled();
+  release();
+});
+
+test("accepts a mouse-drawn signature in a short desktop window", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 650 });
+  await page.route("**/api/quote/*/accept", route => {
+    expect(route.request().postDataJSON().signature).toMatch(/^data:image\/png;base64,/);
+    return route.fulfill({ json: { ok: true, alreadySigned: false } });
+  });
+  await page.goto(url);
+  await page.getByRole("radio", { name: "Draw signature" }).check();
+  const canvas = page.getByLabel("Draw your signature", { exact: true });
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("Signature canvas missing");
+  await page.mouse.move(box.x + 25, box.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 70, { steps: 8 });
+  await page.mouse.up();
+  await page.getByRole("checkbox", { name: /reviewed my contract/ }).check();
+  await page.getByRole("button", { name: "Sign & approve" }).click();
+  await expect(page.getByRole("button", { name: "Pay deposit with card" })).toBeFocused();
 });
