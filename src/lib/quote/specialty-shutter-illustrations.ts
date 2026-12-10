@@ -48,7 +48,7 @@ export function specialtyShutterSketch(productType: string, options: readonly st
   // specialty_shape. Include only recognized identities; generic Arch stays unknown.
   const shapeValues = [...values('specialty shape'), ...values('shape', 'shutter type').filter(value => identity(value))];
   const codes = new Set(shapeValues.map(identity));
-  const doorValues = values('french door cutout', 'french door cutout type');
+  const doorValues = values('french door cutout', 'french door cutout type', 'cutout');
   // An unspecified cutout uses an official cutout profile as a labeled reference.
   // The saved model never selects a factory cutout identity or handle side.
   const unspecifiedCutout = (value: string) => ['yes', 'handle cutout', 'handle cutout type not specified', 'type not specified', 'not specified'].includes(normalize(value));
@@ -57,7 +57,7 @@ export function specialtyShutterSketch(productType: string, options: readonly st
     return identity(value) ?? (type ? FRENCH_DOOR_SKETCH_TYPES.find(([,label]) => label.startsWith(`Type ${type}`))?.[0] : undefined);
   }));
   const door = /french door/.test(normalize(productType)) || /french door/.test(single('shutter type', 'application')) || doorCodes.size > 0 || doorValues.some(unspecifiedCutout);
-  if (door && values('french door cutout').some(value => ['no','none','false','0'].includes(normalize(value)))) return null;
+  if (door && values('french door cutout', 'cutout').some(value => ['no','none','false','0'].includes(normalize(value)))) return null;
   const code = door ? doorCodes.size === 0 ? 'FRENCH_DOOR' : doorCodes.size === 1 ? [...doorCodes][0] : undefined : codes.size === 1 ? [...codes][0] : undefined;
   if (!code || (codes.has(undefined) && !door) || doorCodes.has(undefined)) return null;
   if (door && shapeValues.length && (!frenchDoorSketch(code) || [...codes].some(shape => shape !== code))) return null;
@@ -67,12 +67,15 @@ export function specialtyShutterSketch(productType: string, options: readonly st
     const entries = new Set(values(...keys).map(value => /^(yes|true|1)$/i.test(value) ? true : /^(no|false|0|none)$/i.test(value) ? false : null));
     return entries.has(null) || entries.size > 1 ? null : entries.has(true);
   };
-  const split = flag('split tilt'), divider = flag('divider rail');
+  const inlineSplit = values('tilt','tilt type').some(value => /[,;]\s*split tilt\b/i.test(value));
+  const split = inlineSplit && !values('split tilt').length ? true : flag('split tilt'), divider = flag('divider rail', 'divider rail count');
+  if (inlineSplit && split === false) return null;
   if (split === null || divider === null) return null;
-  const layoutEntries = new Set(values('panel config','panel configuration').map(value=>value.replace(/\s/g,'').toUpperCase()));
+  const layoutEntries = new Set(values('panel config','panel configuration','configuration').map(value=>value.replace(/\s/g,'').toUpperCase()));
   if (layoutEntries.size > 1) return null;
   const layout = [...layoutEntries][0] ?? '';
   if (layout && !/^[LRT]+$/.test(layout)) return null;
+  if (layout && values('panel count').some(value => Number(value) !== (layout.match(/[LR]/g)||[]).length)) return null;
   if ((layout && !(layout.match(/[LR]/g)||[]).length) || (layout.match(/[LR]/g)||[]).length > 16) return null;
   if (['cutout side','handle side','french door handle side','top shape','quarter arch side','arch style','curved section tilt'].some(key => new Set(values(key).map(normalize)).size > 1)) return null;
   const side = single('cutout side','handle side','french door handle side');

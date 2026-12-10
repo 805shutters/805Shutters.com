@@ -193,3 +193,47 @@ describe("stored Onyx tilt and divider values", () => {
     expect(arch).not.toContain('data-divider-rail="true"');
   });
 });
+
+// Imported staff contracts use Configuration rather than Panel configuration.
+// Exercise the shared card, not just the parser, so the generic picture cannot win.
+describe('imported contract panel counts', () => {
+  const base = ['Material: U.S. Made Polyvinyl (poly)', 'Color: Pure White', 'Shape: standard',
+    'Frame type: L Frame (beaded L)', 'Frame sides: 3', 'Divider rail: 0'];
+  it.each([['L', 1], ['R', 1], ['LR', 2], ['LTR', 2], ['LLRR', 4], ['LLLLRRRR', 8]] as const)(
+    'draws Configuration %s as exactly %i panels in compact and contract layouts', (layout, count) => {
+      const options = [...base, `Panel count: ${count}`, `Configuration: ${layout}`, 'Tilt: hidden, SPLIT TILT'];
+      const before = [...options];
+      for (const size of ['compact', 'anatomy'] as const) {
+        const html = renderToStaticMarkup(createElement(ContractProductIllustration, { productType: 'Shutters', options, size }));
+        expect((html.match(/data-shutter-panel=/g) || [])).toHaveLength(count);
+        expect(html).toContain(`data-panel-count="${count}"`);
+        expect(html).toContain(`data-shutter-layout="${layout}"`);
+        expect(html).toContain('/shutter-hidden-split.webp');
+        expect(html).not.toContain('/c-v1/shutters.webp');
+      }
+      const card = renderToStaticMarkup(createElement(QuoteLineItemCard, {
+        lineNumber: 1, room: 'Door', productType: 'Shutters', options, price: '$471.20', quantity: 1,
+      }));
+      expect((card.match(/data-shutter-panel=/g) || [])).toHaveLength(count);
+      expect(card).toContain('$471.20');
+      expect(options).toEqual(before);
+    });
+  it('keeps the center tilt bar when split tilt is recorded in the same field', () => {
+    expect(contractIllustration('Shutters', ['Configuration: L', 'Panel count: 1', 'Tilt: standard, SPLIT TILT'])?.src).toContain('/shutter-center-split.webp');
+  });
+  it('retains the shaped cutout for a single-panel imported door', () => {
+    const options = [...base, 'Panel count: 1', 'Configuration: L', 'Tilt: hidden, SPLIT TILT', 'Cutout: Yes'];
+    const html = renderToStaticMarkup(createElement(QuoteLineItemCard, {
+      lineNumber: 1, room: 'Door', productType: 'Shutters', options, price: '$471.20', quantity: 1,
+    }));
+    expect(html).toContain('data-specialty-sketch="FRENCH_DOOR"');
+    expect(html).toContain('/french-door-v1/curved-cutout.webp');
+    expect(html).not.toContain('/c-v1/shutters.webp');
+    expect(html).toContain('Cutout type not recorded');
+    expect(html).toContain('$471.20');
+  });
+  it('does not accept a layout that contradicts the saved panel count or split flag', () => {
+    expect(contractIllustration('Shutters', ['Panel count: 1', 'Configuration: LR', 'Tilt: hidden'])).toBeNull();
+    expect(contractIllustration('Shutters', ['Panel count: 1', 'Configuration: L', 'Tilt: hidden, SPLIT TILT', 'Split tilt: No'])).toBeNull();
+  });
+});
