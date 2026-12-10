@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import Link from "next/link";
+import { OwnerDistributionReview } from "./OwnerDistributionReview";
 import "./stripe-finance.css";
 type Row = {
   id: string;
@@ -175,6 +176,7 @@ export function StripeFinanceWorkspace({ session }: { session: Session }) {
           Review Square clearances
         </Link>
       </p>
+      {data?.canReview && <OwnerDistributionReview session={session} />}
       {error && (
         <p role="alert" className="rounded border border-red-300 p-3">
           {error}

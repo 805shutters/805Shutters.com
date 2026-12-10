@@ -75,7 +75,13 @@ describe('late actual installation expense after customer payment',()=>{
  });
 });
 
-import { unrelatedInstallationMessage } from './installation-invoices';
+import { unrelatedInstallationMessage, isMeasureOnlyInvoice } from './installation-invoices';
+it('keeps a technical measure out of installation costs', async () => {
+ const db=ledger(initial);
+ await expect(applyInstallationInvoiceCostOnly(db.client,candidate,{...extraction,text:'Invoice 422351577 Technical Measure $60'},{id:'measure'})).rejects.toThrow(/Technical measure/);
+ expect(db.writes).toEqual([]);
+ expect(isMeasureOnlyInvoice('Technical measure $60; installation labor $140')).toBe(false);
+});
 describe('installation inbox classification',()=>{
  it.each(['R00743_09202026','ONYX CHE01 Statement','ORDER PAYMENT SUMMARY','Zelle® payment of $300 to MTS Installations has been sent','Customer - Scheduled','Invoice #107651 from: Sundance Window Coverings'])('separates unrelated message %s',subject=>expect(unrelatedInstallationMessage(subject)).toBe(true));
  it.each(['Invoice 837670781 from MTS Installations Inc','Invoice 123','Installation invoice for Customer'])('retains possible invoice %s for verification',subject=>expect(unrelatedInstallationMessage(subject)).toBe(false));

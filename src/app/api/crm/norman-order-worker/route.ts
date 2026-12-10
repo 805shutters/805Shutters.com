@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
 import { quoterServiceGuard } from "@/lib/crm/quoter-service-auth";
@@ -39,7 +40,7 @@ function withPreparation(meta: Record<string, unknown>, next: Preparation) {
 function requireWorkerAccess(request: NextRequest) {
   const secret = process.env.NORMAN_ORDER_WORKER_SECRET?.trim();
   if (!secret) throw new CrmAuthError(503, "Norman order worker is not configured.");
-  if ((request.headers.get("authorization") || "") !== `Bearer ${secret}`) {
+  if (!bearerSecretMatches(request.headers.get("authorization"), secret)) {
     throw new CrmAuthError(401, "Norman order worker is not authorized.");
   }
 }

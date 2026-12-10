@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import type { TechnicalMeasureForm, TechnicalMeasureLine } from "@/lib/crm/technical-measures";
 import { buildPoNumber, sideMarkForNewOrder } from "@/lib/crm/po-side-mark";
 
@@ -433,7 +434,7 @@ export function buildNormanRollerDraftPlan(
     accountId: profile.accountId,
     leadTimeCode: profile.leadTimeCode,
     poNumber,
-    poDate: now.toISOString().slice(0, 10),
+    poDate: businessToday(now),
     sideMark,
     shipViaCode: profile.shipViaCode,
     shipToProfileId: profile.shipToProfileId,

@@ -1,3 +1,4 @@
+import { businessDateOf, businessToday } from "@/lib/crm/business-date";
 import { allocateReceivedMoney } from "./payment-allocation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CrmAuthError } from "@/lib/crm/auth";
@@ -223,7 +224,7 @@ function parsePaidDate(body: string, fallbackInternalDate?: string) {
     if (month) return `${match[3]}-${month}-${String(Number(match[2])).padStart(2, "0")}`;
   }
   const fallback = fallbackInternalDate ? new Date(Number(fallbackInternalDate)) : new Date();
-  return Number.isNaN(fallback.getTime()) ? new Date().toISOString().slice(0, 10) : fallback.toISOString().slice(0, 10);
+  return Number.isNaN(fallback.getTime()) ? businessToday() : businessDateOf(fallback);
 }
 
 export function parseSquarePaymentEmail(message: GmailMessage): SquarePaymentEmailReceipt | null {

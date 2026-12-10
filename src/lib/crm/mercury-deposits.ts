@@ -85,13 +85,39 @@ async function releaseLease(db: SupabaseClient, eventId: string) {
   await db.from("crm_mercury_events").update({ lease_until: null }).eq("id", eventId).is("processed_at", null).select("id");
 }
 
-async function markProcessed(db: SupabaseClient, eventId: string) {
+async function markProcessed(db: SupabaseClient, eventId: string, wake: BankerWakePayload | null) {
   const saved = await db
     .from("crm_mercury_events")
-    .update({ processed_at: new Date().toISOString(), lease_until: null })
+    .update({ processed_at: new Date().toISOString(), lease_until: null, wake_status: wake ? "pending" : "not_applicable" })
     .eq("id", eventId)
     .select("id");
   if (saved.error) throw new Error("Event could not be completed.");
+}
+
+export async function recordMercuryWakeDelivery(db: SupabaseClient, eventId: string,
+  status: "accepted" | "failed" | "unconfigured", httpStatus: number | null = null) {
+  const result = await db.from("crm_mercury_events").update({ wake_status: status,
+    wake_http_status: httpStatus, wake_attempted_at: new Date().toISOString() }).eq("id", eventId).select("id");
+  if (result.error || !result.data?.length) throw new Error("Mercury wake delivery evidence could not be saved.");
+}
+
+/** Store both directions. Outgoing ACH status 'sent' does not mean MTS received it. */
+async function persistTransaction(db: SupabaseClient, event: MercuryTransactionEvent, creditRaw: unknown) {
+  const previous = await db.from("crm_mercury_transactions").select("raw").eq("id", event.resourceId).maybeSingle();
+  if (previous.error) throw new Error("Mercury transaction lookup failed.");
+  const merged = mergeJsonPatch(mergeJsonPatch(creditRaw, previous.data?.raw ?? {}), event.mergePatch);
+  // Keep only needed evidence; never copy bank-account/routing numbers or attachments.
+  const raw = Object.fromEntries(["amount", "accountId", "status", "counterpartyName", "note", "postedAt", "createdAt", "kind", "bankDescription", "externalMemo"]
+    .filter(key => key in merged).map(key => [key, merged[key]]));
+  const cents = exactCents(raw.amount);
+  const result = await db.from("crm_mercury_transactions").upsert({
+    id: event.resourceId, account_id: text(raw.accountId), amount: cents === null ? null : cents / 100,
+    status: text(raw.status), counterparty_name: text(raw.counterpartyName), note: text(raw.note),
+    posted_at: text(raw.postedAt), kind: text(raw.kind), raw, last_event_id: event.id,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "id" });
+  if (result.error) throw new Error("Mercury transaction evidence could not be saved.");
+  return merged;
 }
 
 async function loadCredit(db: SupabaseClient, transactionId: string): Promise<CreditRow | null> {
@@ -111,7 +137,7 @@ async function loadCredit(db: SupabaseClient, transactionId: string): Promise<Cr
  */
 async function applyDeposit(db: SupabaseClient, event: MercuryTransactionEvent): Promise<BankerWakePayload | null> {
   const existing = await loadCredit(db, event.resourceId);
-  const raw = mergeJsonPatch(existing?.raw, event.mergePatch);
+  const raw = await persistTransaction(db, event, existing?.raw);
   const patchCents = exactCents(raw.amount);
   const storedCents = exactCents(existing?.amount);
   const creditCents = patchCents !== null && patchCents > 0 ? patchCents : storedCents;
@@ -159,7 +185,7 @@ export async function applyMercuryDepositEvent(
     if (claim === "busy") return { ok: false, status: 503, message: "Retry required." };
     owned = true;
     const wake = await applyDeposit(db, event);
-    await markProcessed(db, event.id);
+    await markProcessed(db, event.id, wake);
     return { ok: true, wake };
   } catch {
     if (owned) await releaseLease(db, event.id).catch(() => undefined);

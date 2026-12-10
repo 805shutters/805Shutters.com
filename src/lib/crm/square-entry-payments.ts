@@ -1,3 +1,4 @@
+import { businessDate, businessDateOf } from "@/lib/crm/business-date";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { SquarePaymentFacts } from "@/lib/finance/square";
 
@@ -44,7 +45,7 @@ export async function reconcileSquareEntryPayment(
   const paymentLabel = facts.paymentType === "deposit" ? "Deposit" : "Balance payment";
   const { error } = await supabase.from("crm_quote_bookkeeping_payments").insert({
     bookkeeping_entry_id: facts.bookkeepingEntryId, quote_id: null, job_id: result.data.job_id,
-    payment_label: paymentLabel, payment_type: "credit_card", amount, paid_at: date.toISOString().slice(0, 10),
+    payment_label: paymentLabel, payment_type: "credit_card", amount, paid_at: businessDate(facts.paidAt) ?? businessDateOf(date),
     source: "manual", external_source: "square", external_id: facts.squarePaymentId,
     meta: { square_payment_id: facts.squarePaymentId, square_order_id: facts.orderId,
       square_payment_type: facts.paymentType, createdBy: "square-webhook" },

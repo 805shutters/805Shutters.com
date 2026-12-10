@@ -691,7 +691,7 @@ describe("specialist empty staff alerts", () => {
     const fetch = twilioOk();
     const response = await handleStaffAlert(request({
       event_type: "specialist_empty",
-      from_bot: "concierge",
+      from_bot: "quote-bot",
       specialist: "Quoter",
       customer: "Ada Lovelace",
       job_number: "805-100",
@@ -700,7 +700,7 @@ describe("specialist empty staff alerts", () => {
       reason: "No matching products",
     }, TOKEN), deps);
     expect(response.status).toBe(200);
-    const text = "805 ALERT | Ada Lovelace | 805-100 | missing: empty result | specialist: Quoter | Plantation shutters for the living room | reason: No matching products | from concierge";
+    const text = "805 ALERT | Ada Lovelace | 805-100 | missing: empty result | specialist: Quoter | Plantation shutters for the living room | reason: No matching products | from quote-bot";
     expect(new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body")).toBe(text);
     expect(store.rows[0]).toMatchObject({
       summary: "specialist: Quoter | Plantation shutters for the living room | reason: No matching products",
@@ -715,7 +715,7 @@ describe("specialist empty staff alerts", () => {
     const fetch = twilioOk();
     const response = await handleStaffAlert(request({
       event_type: "specialist_empty",
-      from_bot: "concierge",
+      from_bot: "quote-bot",
       specialist: "Fetch",
       reference: "805-A2K",
       missing: ["empty result"],
@@ -729,11 +729,11 @@ describe("specialist empty staff alerts", () => {
       reply_code: null,
     });
     expect(new URLSearchParams(fetch.mock.calls[0]?.[1].body).get("Body")).toBe(
-      "805 ALERT | 805-A2K | 805-A2K | missing: empty result | specialist: Fetch | Where is my quote? | from concierge",
+      "805 ALERT | 805-A2K | 805-A2K | missing: empty result | specialist: Fetch | Where is my quote? | from quote-bot",
     );
     const byQuote = await handleStaffAlert(request({
       event_type: "specialist no result",
-      from_bot: "concierge",
+      from_bot: "quote-bot",
       customer: "Ada Lovelace",
       quote: "805-0172",
       missing: ["empty result"],
@@ -776,7 +776,7 @@ describe("specialist empty staff alerts", () => {
   it("returns validation errors for a bad specialist empty body", async () => {
     const { deps, store } = harness();
     const cases: Array<[unknown, string]> = [
-      [{ event_type: "specialist_empty", from_bot: "concierge", missing: ["empty result"] }, "A customer or quote reference is required."],
+      [{ event_type: "specialist_empty", from_bot: "quote-bot", missing: ["empty result"] }, "A customer or quote reference is required."],
       [{ ...goLiveBody, missing: "  " }, "missing must be a string or an array of strings."],
       [{ ...goLiveBody, specialist: 4 }, "specialist must be text."],
       [{ ...goLiveBody, reason: { why: "none" } }, "reason must be text."],
@@ -822,7 +822,9 @@ describe("staff alert migration", () => {
     expect(names.includes(poFormat)).toBe(true);
     expect(names.includes(ownerPayments)).toBe(true);
     expect(names.includes(paymentVoid)).toBe(true);
-    for (const name of names) {
+    // This assertion covers the migration history known when this feature shipped.
+    // Later additive migrations must not require updating every historical test.
+    for (const name of names.filter(name => name <= paymentVoid)) {
       if (![file, customerEmail, concierge, emailIntake, emailIntakePayments, writers, locked, grants, escalations, policy, poFormat, ownerPayments, paymentVoid].includes(name)) {
         expect(file > name).toBe(true);
       }
@@ -839,7 +841,7 @@ describe("staff alert migration", () => {
     expect(poFormat > policy).toBe(true);
     expect(ownerPayments > poFormat).toBe(true);
     expect(paymentVoid > ownerPayments).toBe(true);
-    expect(names.at(-1)).toBe(paymentVoid);
+    expect(names).toContain(paymentVoid);
     expect(readFileSync(`supabase/migrations/${emailIntake}`, "utf8").toLowerCase()).not.toContain("crm_staff_alerts");
     const added = readFileSync(`supabase/migrations/${customerEmail}`, "utf8").toLowerCase();
     expect(added).toContain("add column email_message_id");

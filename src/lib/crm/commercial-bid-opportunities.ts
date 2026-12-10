@@ -1,3 +1,4 @@
+import { businessToday } from "@/lib/crm/business-date";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CrmAuthError } from "@/lib/crm/auth";
 import { getBrokeredGmailAccessToken } from "@/lib/crm/installation-invoices";
@@ -432,7 +433,7 @@ function priorityForDeadline(deadline: string | null) {
 }
 
 function earliestDueDate(deadline: string | null) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessToday();
   if (!deadline || deadline < today) return today;
   return deadline;
 }

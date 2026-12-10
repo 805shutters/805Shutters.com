@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 const StripeFinanceWorkspace = dynamic(() => import("./StripeFinanceWorkspace").then(module => module.StripeFinanceWorkspace));
 const InHousePayments = dynamic(() => import("./InHousePayments").then(module => module.InHousePayments));
 
+import { businessToday } from "@/lib/crm/business-date";
 import { readCrmResponse } from "@/lib/crm/client-response";
 import { createInFlightRequests } from "@/lib/crm/in-flight-requests";
 import type { ActiveJobsSnapshot } from "@/lib/crm/active-jobs";
@@ -31,6 +32,7 @@ import { buildOperationsItems, productCompletionSourceLinks } from "@/lib/crm/op
 import { calendarSlotState } from "@/lib/crm/calendar-slot-state";
 import { StaffWeekCalendar } from "./StaffWeekCalendar";
 import { useCalendarSnapshot } from "./useCalendarSnapshot";
+import { CalendarCustomerEditor } from "./CalendarCustomerEditor";
 import { mergeActivityEvents } from "@/lib/crm/activity-pages";
 import { customerProductOrderLabel } from "@/lib/crm/technical-measure-orders";
 
@@ -317,7 +319,8 @@ const calendarViewOptions: Array<{ value: CalendarView; label: string }> = [
   { value: "month", label: "Month" }
 ];
 function todayInputValue() {
-  return new Date().toISOString().slice(0, 10);
+  // Pacific business day. The UTC date is already tomorrow after 4 PM Pacific.
+  return businessToday();
 }
 
 function lastDayOfMonthInputValue() {
@@ -363,11 +366,13 @@ function paymentTypeDefault(type: CrmBookkeepingPaymentType | null | undefined, 
 
 function formatShortDate(value: string | null | undefined) {
   if (!value) return "Open";
+  // A date-only value has no time zone. Anchor it at local noon so it does
+  // not shift to the previous day west of UTC.
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     year: "2-digit"
-  }).format(new Date(value));
+  }).format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00` : value));
 }
 
 function dateSortValue(value: string | null | undefined) {
@@ -957,6 +962,7 @@ export function CrmApp({
   const [calendarDate, setCalendarDate] = useState(() => losAngelesDateString());
   const [selectedCalendarSlot, setSelectedCalendarSlot] = useState<CalendarSlotSelection | null>(null);
   const [viewingCalendarEvent, setViewingCalendarEvent] = useState<CrmCalendarEvent | null>(null);
+  const [editingCalendarCustomer, setEditingCalendarCustomer] = useState<CrmCalendarEvent | null>(null);
   const [reschedulingCalendarEvent, setReschedulingCalendarEvent] = useState<CrmCalendarEvent | null>(null);
   const [cancelingCalendarEvent, setCancelingCalendarEvent] = useState<CrmCalendarEvent | null>(null);
   const [builderQuoteId, setBuilderQuoteId] = useState<string | null>(null);
@@ -3790,6 +3796,10 @@ export function CrmApp({
                 <CalendarAppointmentDetailModal
                   event={viewingCalendarEvent}
                   onClose={() => setViewingCalendarEvent(null)}
+                  onEditCustomer={(event) => {
+                    setViewingCalendarEvent(null);
+                    setEditingCalendarCustomer(event);
+                  }}
                   onReschedule={(event) => {
                     setMessage(null);
                     setViewingCalendarEvent(null);
@@ -3799,6 +3809,25 @@ export function CrmApp({
                     setMessage(null);
                     setViewingCalendarEvent(null);
                     setCancelingCalendarEvent(event);
+                  }}
+                />
+              ) : null}
+              {editingCalendarCustomer ? (
+                <CalendarCustomerEditor
+                  key={editingCalendarCustomer.id}
+                  session={session}
+                  event={editingCalendarCustomer}
+                  onClose={() => {
+                    setViewingCalendarEvent(editingCalendarCustomer);
+                    setEditingCalendarCustomer(null);
+                  }}
+                  onSaved={(saved, fields) => {
+                    setViewingCalendarEvent({ ...editingCalendarCustomer, ...saved,
+                      customer_name: fields.name, customer_phone: fields.phone, customer_email: fields.email,
+                      customer_address: fields.address, customer_city: fields.city, customer_notes: fields.notes });
+                    setEditingCalendarCustomer(null);
+                    setMessage("Customer information saved.");
+                    void refresh();
                   }}
                 />
               ) : null}
@@ -14672,11 +14701,13 @@ function CalendarRescheduleModal({
 function CalendarAppointmentDetailModal({
   event,
   onClose,
+  onEditCustomer,
   onReschedule,
   onCancel
 }: {
   event: CrmCalendarEvent;
   onClose: () => void;
+  onEditCustomer: (event: CrmCalendarEvent) => void;
   onReschedule: (event: CrmCalendarEvent) => void;
   onCancel: (event: CrmCalendarEvent) => void;
 }) {
@@ -14703,6 +14734,7 @@ function CalendarAppointmentDetailModal({
           {calendarTimeFormatter.format(new Date(event.end_at))}
         </p>
         {customerPhone ? <p className="crm-slot-phone-summary">Phone: {customerPhone}</p> : null}
+        {event.customer_email ? <p className="crm-slot-phone-summary">Email: {event.customer_email}</p> : null}
         <div className="crm-appointment-detail-lines">
           {assignmentLabel ? <p>Scheduled for: {assignmentLabel}</p> : null}
           {detailLines.map((line) => (
@@ -14716,6 +14748,9 @@ function CalendarAppointmentDetailModal({
           <button type="button" onClick={() => onReschedule(event)}>
             Reschedule
           </button>
+          {event.event_type !== "block" ? <button type="button" onClick={() => onEditCustomer(event)}>
+            Edit customer information
+          </button> : null}
           <button type="button" className="crm-danger-button" onClick={() => onCancel(event)}>
             Cancel Appointment
           </button>

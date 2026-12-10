@@ -1,3 +1,4 @@
+import { bearerSecretMatches } from "@/lib/crm/bearer-secret";
 import { observeIntegration } from "@/lib/crm/integration-health";
 import { NextRequest, NextResponse } from "next/server";
 import { CrmAuthError, crmAuthErrorResponse } from "@/lib/crm/auth";
@@ -12,7 +13,7 @@ function requireCronAccess(request: NextRequest) {
   if (!secrets.length) throw new CrmAuthError(503, "Installation invoice cron secret is not configured.");
 
   const authorization = request.headers.get("authorization") || "";
-  if (!secrets.some(secret => authorization === `Bearer ${secret}`)) {
+  if (!secrets.some(secret => bearerSecretMatches(authorization, secret))) {
     throw new CrmAuthError(401, "Installation invoice cron is not authorized.");
   }
 }

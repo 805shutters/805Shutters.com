@@ -245,6 +245,24 @@ it("keeps a composition mismatch visible instead of declaring a payout reconcile
     false,
   );
 });
+it("excludes only the payout's own debit, retains fees and refunds, and restarts old checkpoints", async () => {
+  const f = database(
+    { phase: "composition", compositionAfter: "txn_old", compositionNet: -9700 },
+    { crm_stripe_objects: [{ account_id: config.account, livemode: false, kind: "payout", id: "po_one", status: "paid", amount_cents: 9565, details: { automatic: true } }] },
+  );
+  const transactions = [
+    { id: "txn_transfer", type: "payout", source: "po_one", amount: -9565, net: -9565 },
+    { id: "txn_charge", type: "charge", source: "ch_one", amount: 10000, fee: 300, net: 9700 },
+    { id: "txn_refund", type: "refund", source: "re_one", amount: -100, net: -100 },
+    { id: "txn_fee", type: "stripe_fee", source: null, amount: -35, net: -35 },
+  ].map(o => ({ ...o, currency: "usd", created: 1700000000 }));
+  vi.mocked(stripeRequest).mockImplementation(async url => url.includes("payout=po_one")
+    ? { data: transactions, has_more: false } : { data: [], has_more: false });
+  await syncStripeFinance(f.db);
+  expect(vi.mocked(stripeRequest).mock.calls.find(([url]) => url.includes("payout=po_one"))?.[0]).not.toContain("starting_after");
+  expect(f.tables.crm_stripe_objects[0].details).toMatchObject({ composition_complete: true, composition_net_cents: 9565, composition_version: 2 });
+  expect(f.tables.crm_stripe_objects.find(o => o.id === "txn_transfer")).toMatchObject({ kind: "balance_transaction", payout_id: "po_one", amount_cents: -9565 });
+});
 it("does no provider recovery when another worker owns the lease", async () => {
   const f = database();
   f.db.rpc.mockResolvedValue({ data: false, error: null });

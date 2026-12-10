@@ -1,6 +1,6 @@
 # 805 Shutters bot architecture
 
-This is the 805 bot system: Concierge, Fetch, CRM Writer, Quote Builder, CFO, and Staff Alerts. The message shapes live in `src/lib/bots/contracts/`. Routes do not import that module. Parsing a message does not write a quote, send a text, or move money.
+This is the 805 bot system: Fetch, CRM Writer, Quote Builder, CFO, and Staff Alerts. The message shapes live in `src/lib/bots/contracts/`. Routes do not import that module. Parsing a message does not write a quote, send a text, or move money.
 
 Live behavior comes from the CRM code. Names of bots, jobs, flows, events, and environment variables follow the 805 go-live requirements. Where that note and the code disagree, this page follows the code and says so. Planned messages are not produced on `main`.
 
@@ -12,25 +12,11 @@ Quote Builder is the only bot that writes quotes, and it writes drafts. The draf
 
 No bot sends a quote to a customer. Quote send routes are staff routes. They are not on any bot allowlist.
 
-No bot charges, refunds, transfers, or disburses money. CRM Writer may record a payment or installation invoice that an email already reported. That insert is a ledger fact. CFO may ask the CRM to send a payment link. The CRM sends it.
+No bot charges, refunds, transfers, or disburses money. CRM Writer may record a payment or installation invoice that an email already reported. That insert is a ledger fact. Staff payment-link routes send a customer link. A bot does not receive that URL.
 
 805 and MTS stay separate. These bots use the 805 CRM only. They do not use an MTS project, an `MTS_*` variable, a Gmail connector prefixed `mts-`, or the unprefixed `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_PHONE`, or `TWILIO_MESSAGING_SERVICE_SID`. Staff texts use the `TWILIO_805_*` set. The Writer role's table `crm_job_mts_install_links` is an 805 job table. It is not access to MTS.
 
 `EMAIL_INTAKE_BOT_TOKEN`, `QUOTER_SERVICE_TOKEN`, and `FETCH_BOT_TOKEN` must differ from each other and from `CRON_SECRET` and `STAFF_ALERT_BOT_TOKEN`. Two of the three bot tokens with the same value fail closed.
-
-## Concierge
-
-Two 805 roles share this name.
-
-**Concierge Manager** receives one `sales_consult` appointment notice. The CRM cron `GET /api/cron/concierge-appointments/` (`*/2 * * * *`, bearer `CRON_SECRET`) posts the outbox row to `CONCIERGE_MANAGER_WEBHOOK_URL`. The body is signed with `CONCIERGE_MANAGER_WEBHOOK_SECRET`. Headers are `Content-Type`, `X-Hub-Signature-256`, `X-Concierge-Signature`, `X-Concierge-Timestamp`, `X-Concierge-Event-Id`, and `Authorization: Bearer`. The payload is `conciergeAppointmentRequestSchema`: `test`, `event_id`, `job_id`, `customer_name`, `city`, `quote_ids`, `job_number`, `side_mark`, `appointment_start` (Pacific), `appointment_start_utc`, `event_type` (`sales_consult`), `created_at`. The cron treats HTTP status as the result and does not read a body. `conciergeAppointmentResponseSchema` is the acknowledgement the Manager may return.
-
-The outbox trigger inserts a row for `crm_calendar_events.event_type = sales_consult` when the status is not canceled. Install, measure, follow_up, and block stay out. The test fire is `POST /api/crm/concierge-webhook/test/` with `CRON_SECRET`. It sends `test: true` and writes no CRM row. If either webhook variable is missing, the cron leaves the outbox queued.
-
-**Concierge bots** route one question to one specialist. That routing lives in the bots' own instructions, outside this repo. The planned messages are `conciergeSpecialistRequestSchema` and `conciergeSpecialistResponseSchema`. Specialists are Fetch, CRM Writer, Quote Builder, CFO, and Staff Alerts.
-
-When the specialist response is empty, the concierge posts `specialistEmptyEventSchema` to Staff Alerts. The wire `event_type` is `specialist empty` (the go-live check) or `specialist no result`. The go-live check writes that value with a space. Main has no producer and no constant for this event. The staff-alert route would still accept the string, because it is not a sale or signing token. Marked planned.
-
-Concierge calls no CRM RPC. It must not create a quote, allocate an 805 id, message a customer, send a quote, move money, or do a specialist's job. The appointment webhook and the cron do not create quotes.
 
 ## Fetch
 
@@ -102,8 +88,6 @@ The payloads carry quote id, job id, quote number, customer name, amounts, and S
 
 The go-live note lists recorded sales, bookkeeping payments, and Stripe allocations. The code also emits `payment_closed`. This page includes it because the trigger is on `main`.
 
-The planned balance path is below. It is not a ledger webhook and it is not on `main`.
-
 ## Staff Alerts
 
 Staff Alerts texts Mike and Jessica. It is a CRM route, not a writer.
@@ -118,57 +102,7 @@ Staff Alerts texts Mike and Jessica. It is a CRM route, not a writer.
 
 Staff Alerts must not text a customer, text a sale or a contract signing, send a quote, or send a payment link. Event types whose tokens include sale, sold, signed, signing, signature, or accepted are rejected, unless a payment token (`payment`, `paid`, `deposit`) sits next to a sale token. The Quote Builder token on this route is 403.
 
-## A. Concierge to a specialist, then an empty result
-
-The appointment webhook is live. The specialist handoff is planned.
-
-```mermaid
-sequenceDiagram
-  participant CRM
-  participant Manager as Concierge Manager
-  participant Concierge
-  participant Specialist
-  participant Alerts as Staff Alerts
-  participant Staff as Mike and Jessica
-  CRM->>Manager: sales_consult appointment webhook
-  Note over Concierge,Specialist: Planned. Not produced on main.
-  Concierge->>Specialist: specialist_request
-  alt Specialist returns a result
-    Specialist-->>Concierge: specialist_response empty false
-  else Specialist comes back empty
-    Specialist-->>Concierge: specialist_response empty true
-    Concierge->>Alerts: event_type specialist empty
-    Alerts->>Staff: Text both numbers, or hold until 7:00 AM Pacific
-  end
-```
-
-## B. Unpaid balance, planned
-
-This path is not on `main` and it is not the go-live 24-hour item. Draft PR 134, not merged, queues staff alerts when a job has no quote sent after 24 hours or a sale has no manufacturer order after 24 hours. That draft is a different flow. Do not treat it as `balance_unpaid_24h`.
-
-The unpaid-balance path:
-
-1. Concierge sends `balanceOpenEventSchema` (`event: "BALANCE_OPEN"`) to CFO. This is not a staff text and not a `cfo_ledger` event.
-2. CFO sends `paymentLinkRequestedEventSchema` (`event: "payment_link_requested"`, `purpose: "balance"`) to the CRM. The CRM sends the customer link through the staff payment-link routes: `POST /api/crm/quotes/[id]/payment-link/` and `POST /api/crm/sales-quotes/[id]/payment-link/`. Both require a staff session and call `sendQuotePaymentLinkToCustomer` or `sendSalesQuotePaymentLinkToCustomer`. The bot does not receive a URL to forward. `paymentLinkRequestedResponseSchema` is `{ accepted: true, sender: "crm", quote_id }`.
-3. If the balance is still unpaid 24 hours after that request, Concierge posts `balanceUnpaid24hEventSchema` (`event_type: "balance_unpaid_24h"`, `hours_unpaid: 24`) to Staff Alerts. Mike and Jessica get that text. The payment link was the customer message. This staff text is the follow-up after the wait.
-
-```mermaid
-sequenceDiagram
-  participant Concierge
-  participant CFO
-  participant CRM as CRM payment-link routes
-  participant Customer
-  participant Alerts as Staff Alerts
-  participant Staff as Mike and Jessica
-  Note over Concierge,Staff: Planned. Not produced on main.
-  Concierge->>CFO: BALANCE_OPEN
-  CFO->>CRM: payment_link_requested
-  Note over CFO,CRM: CFO does not send the link and does not move money
-  CRM->>Customer: Official payment-link email or text
-  Note over Concierge: 24 hours later, balance still unpaid
-  Concierge->>Alerts: balance_unpaid_24h
-  Alerts->>Staff: Text both numbers
-```
+An empty specialist result is `specialistEmptyEventSchema`. The wire `event_type` is `specialist empty` or `specialist no result`. The go-live check writes `specialist empty` with a space. Main has no producer for this event. The staff-alert route accepts it, because it is not a sale or signing token.
 
 ## Environment names
 
@@ -182,8 +116,7 @@ These are names the code reads. This page does not say which are set in producti
 | Staff Alerts | `STAFF_ALERT_BOT_TOKEN`, `TWILIO_805_ACCOUNT_SID`, `TWILIO_805_AUTH_TOKEN`, `TWILIO_805_MESSAGING_SERVICE_SID`, `TWILIO_805_FROM_PHONE`, `MIKE_805_SALES_SMS_NUMBER`, `JESSICA_805_SALES_SMS_NUMBER`, optional `TWILIO_805_STAFF_SMS_INBOUND_URL` |
 | Staff-alert fallback, only when no `TWILIO_805_*` value is set | `VOICE_805_STAFF_SMS_ACCOUNT_SID`, `VOICE_805_STAFF_SMS_AUTH_TOKEN`, `VOICE_805_STAFF_SMS_MESSAGING_SERVICE_SID`, `VOICE_805_STAFF_SMS_FROM` |
 | Customer reply email after a staff text | `RESEND_API_KEY`, `RESEND_FROM` or `BOOKING_EMAIL_FROM` |
-| Concierge Manager | `CONCIERGE_MANAGER_WEBHOOK_URL`, `CONCIERGE_MANAGER_WEBHOOK_SECRET` |
-| Crons and the concierge test route | `CRON_SECRET` |
+| Crons | `CRON_SECRET` |
 | CFO Vault rows, not Vercel variables | `cfo_ledger_webhook_url`, `cfo_ledger_webhook_secret` |
 
 Bot-side setting names for those same values are not in this repo. Database login passwords for `bot_crm_writer`, `bot_quote_builder`, and `bot_fetch_readonly` are not in this repo. The roles exist as `NOLOGIN`.
@@ -194,10 +127,6 @@ Bot-side setting names for those same values are not in this repo. Database logi
 
 `quoteBuildShippingSchema` reuses `parseQuoteBuildV1` for the shipping field.
 
-`conciergeAppointmentRequestSchema`
-`conciergeAppointmentResponseSchema`
-`conciergeSpecialistRequestSchema`
-`conciergeSpecialistResponseSchema`
 `fetchRequestSchema`
 `fetchResponseSchema`
 `crmWriterRequestSchema`
@@ -213,7 +142,3 @@ Bot-side setting names for those same values are not in this repo. Database logi
 `staffAlertRequestSchema`
 `staffAlertResponseSchema`
 `specialistEmptyEventSchema`
-`balanceOpenEventSchema`
-`paymentLinkRequestedEventSchema`
-`paymentLinkRequestedResponseSchema`
-`balanceUnpaid24hEventSchema`

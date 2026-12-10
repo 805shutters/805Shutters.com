@@ -5,14 +5,8 @@ import { FETCH_READ_COLUMNS } from "@/lib/crm/bot-single-writers";
 import { EMAIL_INTAKE_TYPES } from "@/lib/crm/email-intake";
 import { parseQuoteBuildV1 } from "@/lib/crm/quote-build-v1";
 import {
-  balanceOpenEventSchema,
-  balanceUnpaid24hEventSchema,
   cfoLedgerRequestSchema,
   cfoLedgerResponseSchema,
-  conciergeAppointmentRequestSchema,
-  conciergeAppointmentResponseSchema,
-  conciergeSpecialistRequestSchema,
-  conciergeSpecialistResponseSchema,
   CONTRACT_SCHEMA_NAMES,
   crmWriterInvoiceResponseSchema,
   crmWriterOperationalResponseSchema,
@@ -23,8 +17,6 @@ import {
   crmWriterTypesCoverIntake,
   fetchRequestSchema,
   fetchResponseSchema,
-  paymentLinkRequestedEventSchema,
-  paymentLinkRequestedResponseSchema,
   quoteBuildShippingSchema,
   quoteBuilderDraftRequestSchema,
   quoteBuilderDraftResponseSchema,
@@ -44,21 +36,6 @@ const readBack = {
   fields: [],
   multiplier: "2",
   nextField: null,
-};
-
-const appointment = {
-  test: false,
-  event_id: "event-1",
-  job_id: JOB,
-  customer_name: "Ada Lovelace",
-  city: "Ventura",
-  quote_ids: [ID],
-  job_number: "805-A2K",
-  side_mark: "Lovelace 805-A2K",
-  appointment_start: "2026-11-28T12:00:00-08:00",
-  appointment_start_utc: WHEN,
-  event_type: "sales_consult" as const,
-  created_at: WHEN,
 };
 
 const shipping = { amount: "20.00", manufacturer: "Onyx", basis: "per_line" as const, lineCount: 2 };
@@ -89,7 +66,7 @@ const alert = {
   customer: "Ada Lovelace",
   job_number: "805-A2K",
   missing: ["specialist result"],
-  from_bot: "concierge",
+  from_bot: "quote-bot",
   event_type: "specialist empty" as const,
 };
 
@@ -132,40 +109,6 @@ describe("805 bot contracts", () => {
     expect(parsed).toEqual(parseQuoteBuildV1({ shipping }).shipping);
     expect(quoteBuildShippingSchema.safeParse({ ...shipping, basis: "flat" }).success).toBe(false);
     expect(quoteBuildShippingSchema.safeParse(null).success).toBe(false);
-  });
-
-  it("parses and rejects the Concierge Manager appointment", () => {
-    expect(conciergeAppointmentRequestSchema.parse(appointment).event_type).toBe("sales_consult");
-    expect(conciergeAppointmentRequestSchema.safeParse({ ...appointment, event_type: "install" }).success).toBe(false);
-    expect(conciergeAppointmentResponseSchema.parse({ accepted: true, event_id: "event-1" }).accepted).toBe(true);
-    expect(conciergeAppointmentResponseSchema.safeParse({ accepted: true, event_id: "event-1", quote_id: ID }).success).toBe(false);
-  });
-
-  it("parses and rejects a planned specialist handoff", () => {
-    const request = {
-      event: "specialist_request" as const,
-      status: "planned" as const,
-      request_id: "req-1",
-      specialist: "cfo" as const,
-      appointment_event_id: "event-1",
-      job_number: "805-A2K",
-      customer_name: "Ada Lovelace",
-      ask: "Is the balance open?",
-    };
-    expect(conciergeSpecialistRequestSchema.parse(request).specialist).toBe("cfo");
-    expect(conciergeSpecialistRequestSchema.safeParse({ ...request, specialist: "concierge" }).success).toBe(false);
-    const empty = {
-      event: "specialist_response" as const,
-      status: "planned" as const,
-      request_id: "req-1",
-      specialist: "cfo" as const,
-      empty: true,
-      result: null,
-    };
-    expect(conciergeSpecialistResponseSchema.parse(empty).empty).toBe(true);
-    expect(conciergeSpecialistResponseSchema.safeParse({ ...empty, result: { note: "blank" } }).success).toBe(false);
-    expect(conciergeSpecialistResponseSchema.safeParse({ ...empty, empty: false }).success).toBe(false);
-    expect(conciergeSpecialistResponseSchema.parse({ ...empty, empty: false, result: { amount_due: "900.00" } }).empty).toBe(false);
   });
 
   it("parses and rejects Fetch", () => {
@@ -345,73 +288,11 @@ describe("805 bot contracts", () => {
     expect(staffAlertResponseSchema.safeParse({ status: "sent", id, sids: ["SM1"], to: "customer" }).success).toBe(false);
   });
 
-  it("parses and rejects specialist empty, BALANCE_OPEN, payment_link_requested, and balance_unpaid_24h", () => {
+  it("parses and rejects an empty specialist event", () => {
     expect(specialistEmptyEventSchema.parse(alert).event_type).toBe("specialist empty");
     expect(specialistEmptyEventSchema.parse({ ...alert, event_type: "specialist no result" }).event_type).toBe("specialist no result");
     expect(specialistEmptyEventSchema.safeParse({ ...alert, event_type: "specialist_empty" }).success).toBe(false);
     expect(specialistEmptyEventSchema.safeParse({ ...alert, event_type: "quote_sold" }).success).toBe(false);
-
-    const open = {
-      event: "BALANCE_OPEN" as const,
-      status: "planned" as const,
-      quote_id: ID,
-      job_id: JOB,
-      job_number: "805-A2K",
-      customer_name: "Ada Lovelace",
-      balance_due: "900.00",
-      quote_total: "1800.00",
-      flagged_at: WHEN,
-    };
-    expect(balanceOpenEventSchema.parse(open).event).toBe("BALANCE_OPEN");
-    expect(balanceOpenEventSchema.safeParse({ ...open, balance_due: "0.00" }).success).toBe(false);
-    expect(balanceOpenEventSchema.safeParse({ ...open, url: "https://pay.example" }).success).toBe(false);
-
-    const link = {
-      event: "payment_link_requested" as const,
-      status: "planned" as const,
-      quote_id: ID,
-      job_id: JOB,
-      job_number: "805-0172",
-      purpose: "balance" as const,
-      channels: { email: true, sms: true },
-      note: null,
-    };
-    expect(paymentLinkRequestedEventSchema.parse(link).purpose).toBe("balance");
-    expect(paymentLinkRequestedEventSchema.safeParse({ ...link, channels: { email: false, sms: false } }).success).toBe(false);
-    expect(paymentLinkRequestedEventSchema.safeParse({ ...link, url: "https://pay.example" }).success).toBe(false);
-    expect(paymentLinkRequestedResponseSchema.parse({
-      event: "payment_link_requested",
-      accepted: true,
-      sender: "crm",
-      quote_id: ID,
-    }).sender).toBe("crm");
-    expect(paymentLinkRequestedResponseSchema.safeParse({
-      event: "payment_link_requested",
-      accepted: true,
-      sender: "cfo",
-      quote_id: ID,
-    }).success).toBe(false);
-    expect(paymentLinkRequestedResponseSchema.safeParse({
-      event: "payment_link_requested",
-      accepted: true,
-      sender: "crm",
-      quote_id: ID,
-      url: "https://pay.example",
-    }).success).toBe(false);
-
-    const unpaid = {
-      customer: "Ada Lovelace",
-      job_number: "805-A2K",
-      from_bot: "concierge",
-      event_type: "balance_unpaid_24h" as const,
-      missing: ["balance"],
-      quote_id: ID,
-      balance_due: "900.00",
-      hours_unpaid: 24 as const,
-    };
-    expect(balanceUnpaid24hEventSchema.parse(unpaid).hours_unpaid).toBe(24);
-    expect(balanceUnpaid24hEventSchema.safeParse({ ...unpaid, hours_unpaid: 48 }).success).toBe(false);
-    expect(staffAlertRequestSchema.parse(unpaid).event_type).toBe("balance_unpaid_24h");
   });
 });
 
@@ -426,9 +307,7 @@ describe("architecture doc", () => {
 
   it("uses the go-live specialist empty wording", () => {
     expect(docs).toContain("specialist empty");
-    expect(docs).toContain("BALANCE_OPEN");
-    expect(docs).toContain("payment_link_requested");
-    expect(docs).toContain("balance_unpaid_24h");
+    expect(docs).toContain("specialist no result");
     expect(docs).not.toContain("specialist_empty");
   });
 

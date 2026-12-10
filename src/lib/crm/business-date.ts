@@ -10,3 +10,14 @@ export function businessDate(value: string | null | undefined): string | null {
     return new Date(value).toISOString().slice(0, 10) === value ? value : null;
   return pacificFormatter.format(new Date(value));
 }
+
+/** The calendar date in Pacific time for an instant. Never use the UTC date:
+ * after 4 PM Pacific it is already tomorrow in UTC. */
+export function businessDateOf(instant: Date): string {
+  return pacificFormatter.format(instant);
+}
+
+/** Today's calendar date in Pacific time, as YYYY-MM-DD. */
+export function businessToday(now: Date = new Date()): string {
+  return pacificFormatter.format(now);
+}
