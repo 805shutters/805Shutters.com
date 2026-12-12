@@ -1,3 +1,4 @@
+import { quoteAdjustment } from "@/lib/quote/quote-adjustment";
 import { paymentSchedule, type PaymentSchedule } from "@/lib/crm/payment-schedule";
 import { storedCustomerCharges } from "@/lib/quote/customer-charges";
 import { QUOTE_V2_SELECTED_DESIGN_MARKER } from "@/lib/quote-v2/selected-design";
@@ -223,13 +224,14 @@ export function calculateQuoteTotalBreakdown(
   const extrasTotal = roundCurrency(controls.showExtras
     ? controls.extraFees.reduce((sum, fee) => sum + normalizeMoney(fee.amount), 0)
     : 0);
-  const discountAmount = roundCurrency(controls.showDiscount
-    ? Math.max(0, subtotal + extrasTotal - normalizeMoney(fixedCharges)) * (normalizeMoney(controls.discountPercent) / 100)
-    : 0);
-  const subtotalAfterDiscount = roundCurrency(subtotal + extrasTotal - discountAmount);
-  const taxAmount = roundCurrency(controls.showTax
-    ? subtotalAfterDiscount * (normalizeMoney(controls.taxPercent) / 100)
-    : 0);
+  const preDiscount = roundCurrency(subtotal + extrasTotal);
+  const discountAmount = controls.showDiscount
+    ? quoteAdjustment(Math.max(0, preDiscount - normalizeMoney(fixedCharges)), normalizeMoney(controls.discountPercent))
+    : 0;
+  const subtotalAfterDiscount = roundCurrency(preDiscount - discountAmount);
+  const taxAmount = controls.showTax
+    ? quoteAdjustment(subtotalAfterDiscount, normalizeMoney(controls.taxPercent))
+    : 0;
   const total = subtotalAfterDiscount + taxAmount;
 
   return {

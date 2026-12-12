@@ -713,6 +713,24 @@ describe("staff manual prices retaining a Norman catalog", () => {
     expect(input).toEqual(before);
   });
 
+  it.each([false, true])("uses the saved half-cent discount without accepting a penny of drift, sendAsIs=%s", (sendAsIs) => {
+    const input = manualFixture(1426.05);
+    input.lineItems[0].quantity = 1;
+    input.snapshots[0].retail_total = 1426.05;
+    Object.assign(input.snapshots[0].retail_snapshot.retail, { quantity: 1, total: 1426.05 });
+    const quote = authoritativeQuote(1283.44, {
+      installer_notes: JSON.stringify({ __adminControls: { showDiscount: true, discountPercent: 10 } }),
+    });
+    const before = structuredClone(input);
+    const payload = prepareV2CustomerSendPayload({ ...input, quote, sendAsIs });
+    expect(payload.total).toBe(1283.44);
+    expect(payload.lines[0].price.total).toBe(1426.05);
+    expect(input).toEqual(before);
+    expect(() => prepareV2CustomerSendPayload({
+      ...input, quote: { ...quote, total_amount: 1283.45 }, sendAsIs,
+    })).toThrow("stored quote total does not match");
+  });
+
   it.each([false, true])("requires a saved custom divider height even for a manual price, sendAsIs=%s", (sendAsIs) => {
     const input = manualFixture(498.31);
     const selection = input.designs[0].quote_v2_selection as unknown as { configuration: Record<string, unknown> };

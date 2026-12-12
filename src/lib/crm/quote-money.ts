@@ -1,3 +1,4 @@
+import { quoteAdjustment } from "@/lib/quote/quote-adjustment";
 import { paymentSchedule, IN_HOUSE_SCHEDULE, type PaymentSchedule } from "./payment-schedule";
 import { calculateCustomerCharges, parseCustomerCharges, storedCustomerCharges } from "@/lib/quote/customer-charges";
 import type { CrmQuoteDesign, CrmQuoteLineItem, CrmQuoteSurchargeSelection } from "@/lib/crm/types";
@@ -143,10 +144,10 @@ export function computeQuoteMoney(subtotal: number, adj: QuoteAdjustments, fixed
   const extrasTotal = round2(adj.fees.reduce((s, f) => s + (Number(f.amount) || 0), 0));
   const preDiscount = round2(subtotal + extrasTotal);
   const discountable = Math.max(0, preDiscount - Math.max(0, fixedCharges));
-  const rawDiscount = adj.discountFlat + discountable * (adj.discountPercent / 100);
+  const rawDiscount = quoteAdjustment(discountable, adj.discountPercent, adj.discountFlat);
   const discountAmount = round2(Math.min(discountable, Math.max(0, rawDiscount)));
   const taxableBase = round2(Math.max(preDiscount - discountAmount, 0));
-  const taxAmount = round2(taxableBase * (adj.taxPercent / 100));
+  const taxAmount = quoteAdjustment(taxableBase, adj.taxPercent);
   const engineTotal = round2(taxableBase + taxAmount);
   const calculatedTotal = adj.totalOverride == null ? engineTotal : round2(Math.max(adj.totalOverride, 0));
   const originalDeposit = round2(calculatedTotal * (adj.depositPercent / 100));

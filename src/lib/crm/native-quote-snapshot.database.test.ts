@@ -1,3 +1,4 @@
+import { calculateQuoteTotalBreakdown, parseQuoteAdminControls } from "@mts/lib/quoteTotals";
 import { projectLine } from './public-quote';
 import { assertContractArtworkReady } from './contract-artwork-readiness';
 import type { CrmQuoteLineItem } from './types';
@@ -148,6 +149,32 @@ it('prepares an exact manual price after removing automatic fees and preserves i
  expect((await db.query<any>('select price_breakdown from crm_quote_designs where id=$1',[id(203)])).rows[0].price_breakdown).toEqual(expected);
  expect((await db.query<any>('select retail_snapshot from sales_quote_v2_price_snapshots where id=$1',[id(303)])).rows[0].retail_snapshot).toEqual(original);
 });
+it.each([
+  // Subtotal, fixed charges, discount %, tax %. Include both sides of a half-cent.
+  [1426.04, 0, 10, 0],
+  [1426.05, 0, 10, 0],
+  [1426.06, 0, 10, 0],
+  [1543.05, 117, 10, 8.25],
+  [1426.05, 0, 0, 10],
+  [2, 0, 0, 8.375],
+  [0.05, 0, 10, 0],
+  [99999.95, 0, 100, 0],
+])('matches stored and acceptance totals for %s with %s fixed, discount %s and tax %s', async (subtotal, fixed, discountPercent, taxPercent) => {
+  const adjustments = { discountPercent, taxPercent };
+  const notes = JSON.stringify({ __adminControls: { ...adjustments, showDiscount: true, showTax: true } });
+  const controls = parseQuoteAdminControls({ installer_notes: notes });
+  const staff = calculateQuoteTotalBreakdown(subtotal, controls, fixed);
+  const customer = computeQuoteMoney(subtotal, parseAdjustments({ adjustments }), fixed);
+  const { stored, accepted } = (await db.query<{ stored: string; accepted: { total: number; discount: number; tax: number } }>(
+    'select quote_customer_adjusted_total($1,$2,$3) as stored, native_quote_money($1,$2,$4,null) as accepted',
+    [subtotal, fixed, notes, adjustments],
+  )).rows[0];
+  expect(Number(stored)).toBe(accepted.total);
+  for (const result of [staff, customer]) {
+    expect(result).toMatchObject({ total: accepted.total, discountAmount: accepted.discount, taxAmount: accepted.tax });
+  }
+});
+
 it('rounds discount and tax to cents before the next monetary step',async()=>{
  const controls=JSON.stringify({__adminControls:{showDiscount:true,discountPercent:10,showTax:true,taxPercent:8}});
  const result=(await db.query<any>('select quote_customer_adjusted_total(139.05,39,$1) as total',[controls])).rows[0];
